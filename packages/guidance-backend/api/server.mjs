@@ -39,7 +39,7 @@ function transaction(operation) {
 function analyze(app, markup, initial = false) {
   let source;
   try {
-    source = extractApplication(markup);
+    source = extractApplication(markup, { rejectDuplicateTargets: true });
   } catch (error) {
     throw new RequestError(422, error.message);
   }
