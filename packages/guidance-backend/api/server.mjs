@@ -9,7 +9,7 @@ import { matchWorkflow } from '../agent/nlu/match.mjs';
 import { answerQuestion } from '../agent/nlu/answer.mjs';
 import { applyEvent } from '../agent/engine/session.mjs';
 import { openStore } from '../db/store.mjs';
-import { localVoiceEnabled, transcribe } from './transcribe.mjs';
+import { localVoiceEnabled, openLiveVoice, streamLiveVoice, transcribe } from './transcribe.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const db = openStore(process.env.LARA_DB ?? resolve(root, 'tmp/lara.sqlite'));
@@ -123,7 +123,8 @@ const files = new Map(Object.entries({
   '/sdk/ui/wizard.js': 'packages/web-sdk/src/ui/wizard.js',
   '/sdk/ui/wizard.css': 'packages/web-sdk/src/ui/wizard.css',
   '/sdk/dom/context.js': 'packages/web-sdk/src/dom/context.js',
-  '/sdk/voice/voice.js': 'packages/web-sdk/src/voice/voice.js'
+  '/sdk/voice/voice.js': 'packages/web-sdk/src/voice/voice.js',
+  '/sdk/voice/live-audio.js': 'packages/web-sdk/src/voice/live-audio.js'
 }));
 const contentTypes = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png'
@@ -316,8 +317,11 @@ function sessionView(id, snapshot, status, index) {
 }
 
 async function api(request, response, path) {
-  if (request.method === 'GET' && path === '/api/voice/status') return send(response, 200, { local: localVoiceEnabled() });
+  if (request.method === 'GET' && path === '/api/voice/status') return send(response, 200, { local: localVoiceEnabled(), streaming: localVoiceEnabled() });
   if (request.method === 'POST' && path === '/api/voice/transcribe') return send(response, 200, await transcribe(request));
+  if (request.method === 'POST' && path === '/api/voice/live') return send(response, 201, openLiveVoice());
+  const live = path.match(/^\/api\/voice\/live\/([a-f0-9-]{36})(\/finish)?$/);
+  if (request.method === 'POST' && live) return send(response, 200, await streamLiveVoice(request, live[1], Boolean(live[2])));
   const query = new URL(request.url, 'http://localhost').searchParams;
   if (request.method === 'GET' && path === '/api/applications') return send(response, 200, appList());
   if (request.method === 'GET' && path === '/api/application') return send(response, 200, appDetails(requireApp(query.get('app'))));
