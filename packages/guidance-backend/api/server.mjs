@@ -9,6 +9,7 @@ import { matchWorkflow } from '../agent/nlu/match.mjs';
 import { answerQuestion } from '../agent/nlu/answer.mjs';
 import { applyEvent } from '../agent/engine/session.mjs';
 import { openStore } from '../db/store.mjs';
+import { localVoiceEnabled, transcribe } from './transcribe.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const db = openStore(process.env.LARA_DB ?? resolve(root, 'tmp/lara.sqlite'));
@@ -315,6 +316,8 @@ function sessionView(id, snapshot, status, index) {
 }
 
 async function api(request, response, path) {
+  if (request.method === 'GET' && path === '/api/voice/status') return send(response, 200, { local: localVoiceEnabled() });
+  if (request.method === 'POST' && path === '/api/voice/transcribe') return send(response, 200, await transcribe(request));
   const query = new URL(request.url, 'http://localhost').searchParams;
   if (request.method === 'GET' && path === '/api/applications') return send(response, 200, appList());
   if (request.method === 'GET' && path === '/api/application') return send(response, 200, appDetails(requireApp(query.get('app'))));
