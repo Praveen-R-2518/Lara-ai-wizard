@@ -11,8 +11,13 @@ export function mountLara({ app, appName = 'Application', host, navigate }) {
     <div class="lara-panel" id="lara-panel" hidden>
       <header class="lara-header"><span class="lara-logo">${icon('spark')}</span><div><strong>Ask LARA</strong><small>In-app assistant</small></div>
       <button type="button" data-hide aria-label="Minimize LARA">${icon('minus')}</button></header>
+      <nav class="lara-views" aria-label="LARA sections">
+        <button type="button" data-view="ask" aria-controls="lara-ask" aria-pressed="true">Ask</button>
+        <button type="button" data-view="guides" aria-controls="lara-guides" aria-pressed="false">Guides</button>
+      </nav>
       <div class="lara-body" hidden><div class="lara-message" aria-live="polite"></div><div class="lara-controls"></div></div>
-      <div class="lara-chat"></div>
+      <div class="lara-chat" id="lara-ask"></div>
+      <div class="lara-guide-list" id="lara-guides" hidden></div>
     </div>
     <button type="button" class="lara-launcher" aria-expanded="false" aria-controls="lara-panel">${icon('spark')}<span>Ask LARA</span></button>`;
   document.body.append(widget);
@@ -21,12 +26,15 @@ export function mountLara({ app, appName = 'Application', host, navigate }) {
   const message = widget.querySelector('.lara-message');
   const guidePanel = widget.querySelector('.lara-body');
   const chat = widget.querySelector('.lara-chat');
+  const views = widget.querySelector('.lara-views');
+  const guides = widget.querySelector('.lara-guide-list');
   const controls = widget.querySelector('.lara-controls');
   let session;
   let busy = false;
   let chatMounted = false;
   let transitions = Promise.resolve();
   let target;
+  let view = 'ask';
   const ongoing = () => ['active', 'paused'].includes(session?.status);
 
   function highlight(scroll = false) {
@@ -54,7 +62,9 @@ export function mountLara({ app, appName = 'Application', host, navigate }) {
     controls.replaceChildren();
     message.replaceChildren();
     message.classList.toggle('guided', ongoing());
-    chat.hidden = ongoing();
+    views.hidden = ongoing();
+    chat.hidden = ongoing() || view !== 'ask';
+    guides.hidden = ongoing() || view !== 'guides';
     guidePanel.hidden = !ongoing() && !note && !session;
     if (ongoing()) {
       const progress = document.createElement('strong');
@@ -80,6 +90,33 @@ export function mountLara({ app, appName = 'Application', host, navigate }) {
     message.textContent = note ?? (session?.status === 'completed' ? `Done! You completed “${session.title}”.`
       : session?.status === 'cancelled' ? 'Walkthrough ended.' : '');
   }
+
+  async function loadGuides() {
+    guides.replaceChildren();
+    const status = document.createElement('p');
+    status.setAttribute('role', 'status');
+    status.textContent = 'Loading guides…';
+    guides.append(status);
+    try {
+      const titles = await request(`/api/guides?app=${encodeURIComponent(app)}`);
+      if (status.parentNode !== guides) return;
+      status.textContent = titles.length ? 'Choose a guide to start a walkthrough.' : 'No published guides for this application yet.';
+      for (const title of titles) addButton(guides, title, () => start(title), 'play');
+    } catch {
+      if (status.parentNode !== guides) return;
+      status.textContent = 'Could not load guides.';
+      addButton(guides, 'Try again', loadGuides);
+    }
+  }
+
+  views.addEventListener('click', event => {
+    const button = event.target.closest('[data-view]');
+    if (!button || view === button.dataset.view) return;
+    view = button.dataset.view;
+    for (const tab of views.querySelectorAll('[data-view]')) tab.setAttribute('aria-pressed', String(tab === button));
+    render();
+    if (view === 'guides') loadGuides();
+  });
 
   async function start(query) {
     if (busy || ongoing()) return;
@@ -110,7 +147,9 @@ export function mountLara({ app, appName = 'Application', host, navigate }) {
         mountChat(chat, { apps: [{ id: app, name: appName }], compact: true, onWalkthrough: start });
         chatMounted = true;
       }
-      (ongoing() ? widget.querySelector('[data-hide]') : chat.querySelector('textarea'))?.focus();
+      if (ongoing()) widget.querySelector('[data-hide]').focus();
+      else if (view === 'ask') chat.querySelector('textarea')?.focus();
+      else views.querySelector('[data-view="guides"]').focus();
     } else bubble.focus();
   }
 
