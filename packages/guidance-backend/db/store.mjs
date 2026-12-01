@@ -11,6 +11,9 @@ export function openStore(file) {
     CREATE TABLE IF NOT EXISTS applications(
       id TEXT PRIMARY KEY, name TEXT NOT NULL, base_url TEXT NOT NULL, source TEXT, created TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS sdk_checks(
+      app_id TEXT PRIMARY KEY REFERENCES applications(id), checked TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS workflows(
       id TEXT PRIMARY KEY, app_id TEXT NOT NULL REFERENCES applications(id), title TEXT NOT NULL,
       status TEXT NOT NULL, version INTEGER NOT NULL, definition TEXT NOT NULL, updated TEXT NOT NULL

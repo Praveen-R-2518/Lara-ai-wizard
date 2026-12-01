@@ -21,7 +21,7 @@ const log = (app, title, detail, icon) => db.prepare('INSERT INTO activity(app_i
 const hash = source => createHash('sha256').update(source).digest('hex');
 
 class RequestError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, fields) { super(message); this.status = status; this.fields = fields; }
 }
 
 function transaction(operation) {
@@ -129,8 +129,21 @@ function dashboard() {
   return { applications, workflows, sessions, stats, activity };
 }
 
+const applicationQuery = `SELECT a.id, a.name, a.base_url AS url, a.source IS NOT NULL AS built_in, a.created, c.checked AS sdk_checked,
+  (SELECT MAX(analyzed) FROM analysis_runs WHERE app_id=a.id) AS analyzed,
+  EXISTS(SELECT 1 FROM workflows WHERE app_id=a.id AND status='published') AS published
+  FROM applications a LEFT JOIN sdk_checks c ON c.app_id=a.id`;
+
+function setupView({ sdk_checked, published, ...app }) {
+  let status = 'live';
+  if (!app.analyzed) status = 'needs-analysis';
+  else if (!published) status = 'needs-workflow';
+  else if (!sdk_checked) status = 'needs-sdk';
+  return { ...app, setup: { status, sdk_checked } };
+}
+
 function appList() {
-  return db.prepare('SELECT id, name, base_url AS url, source IS NOT NULL AS built_in, created, (SELECT MAX(analyzed) FROM analysis_runs WHERE app_id=applications.id) AS analyzed FROM applications ORDER BY created, id').all();
+  return db.prepare(`${applicationQuery} ORDER BY a.created, a.id`).all().map(setupView);
 }
 
 function latestRun(appId) {
@@ -138,9 +151,56 @@ function latestRun(appId) {
 }
 
 function requireApp(id) {
-  const app = db.prepare('SELECT id, name, base_url AS url, source IS NOT NULL AS built_in, created FROM applications WHERE id=?').get(String(id ?? ''));
+  const app = db.prepare(`${applicationQuery} WHERE a.id=?`).get(String(id ?? ''));
   if (!app) throw new RequestError(404, 'Application not found.');
-  return app;
+  return setupView(app);
+}
+
+function httpUrl(value) {
+  if (typeof value !== 'string') return null;
+  try {
+    const url = new URL(value.trim());
+    if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) return url;
+  } catch {}
+  return null;
+}
+
+const basePath = url => url.pathname.replace(/\/+$/, '');
+const hostIdentity = url => url.origin + basePath(url);
+
+function registerApplication(input, requestHost) {
+  const name = typeof input.name === 'string' ? input.name.trim() : '';
+  const rawUrl = typeof input.url === 'string' ? input.url.trim() : '';
+  const url = httpUrl(rawUrl);
+  const fields = {};
+  if (!name || name.length > 80) fields.name = 'Enter an application name between 1 and 80 characters.';
+  if (!url || !/^https?:\/\//i.test(rawUrl)) fields.url = 'Enter a valid HTTP or HTTPS URL without credentials.';
+  if (Object.keys(fields).length) throw new RequestError(400, 'Check the highlighted fields.', fields);
+  for (const existing of db.prepare('SELECT name, base_url FROM applications').all()) {
+    if (existing.name.trim().toLowerCase() === name.toLowerCase()) fields.name = 'An application with this name is already registered.';
+    const existingUrl = existing.base_url.startsWith('/') ? new URL(existing.base_url, `http://${requestHost}`) : httpUrl(existing.base_url);
+    if (existingUrl && hostIdentity(existingUrl) === hostIdentity(url)) fields.url = 'An application with this base URL is already registered.';
+  }
+  if (Object.keys(fields).length) throw new RequestError(409, 'Check the highlighted fields.', fields);
+  const id = randomUUID();
+  db.prepare('INSERT INTO applications VALUES (?, ?, ?, NULL, ?)').run(id, name, url.href, time());
+  log(id, 'Application registered', name, 'apps');
+  return { id };
+}
+
+function checkSdk(request, input) {
+  const app = requireApp(input.app);
+  const page = httpUrl(input.page);
+  const expected = app.built_in ? new URL(app.url, `http://${request.headers.host}`) : httpUrl(app.url);
+  const path = basePath(expected);
+  if (!page || request.headers.origin !== page.origin || page.origin !== expected.origin
+    || (basePath(page) !== path && !page.pathname.startsWith(`${path}/`))) {
+    throw new RequestError(409, 'The widget must start on the registered application URL.');
+  }
+  const checked = time();
+  db.prepare(`INSERT INTO sdk_checks (app_id, checked) VALUES (?, ?)
+    ON CONFLICT(app_id) DO UPDATE SET checked=excluded.checked`).run(app.id, checked);
+  return { checked };
 }
 
 function scopedWorkflows(id, publishedOnly = false) {
@@ -239,19 +299,9 @@ async function api(request, response, path) {
   const input = await readBody(request, path === '/api/analyze' ? 2 * 1024 * 1024 : undefined);
   if (path === '/api/chat') return send(response, 200, transaction(() => chatReply(input)));
   if (path === '/api/applications') {
-    const name = typeof input.name === 'string' ? input.name.trim() : '';
-    let url;
-    try { url = new URL(input.url); } catch { throw new RequestError(400, 'Enter a valid application URL.'); }
-    if (!name || name.length > 80 || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
-      throw new RequestError(400, 'Enter an application name and an HTTP or HTTPS URL without credentials.');
-    }
-    const id = randomUUID();
-    transaction(() => {
-      db.prepare('INSERT INTO applications VALUES (?, ?, ?, NULL, ?)').run(id, name, url.href, time());
-      log(id, 'Application registered', name, 'apps');
-    });
-    return send(response, 201, { id });
+    return send(response, 201, transaction(() => registerApplication(input, request.headers.host)));
   }
+  if (path === '/api/sdk/check') return send(response, 200, checkSdk(request, input));
   if (path === '/api/analyze') {
     const app = db.prepare('SELECT id, name, source FROM applications WHERE id=?').get(String(input.id ?? ''));
     if (!app) throw new RequestError(404, 'Application not found.');
@@ -332,7 +382,9 @@ const server = createServer(async (request, response) => {
   } catch (error) {
     if (!(error instanceof RequestError)) console.error(error);
     if (response.headersSent || response.destroyed) return response.end();
-    send(response, error.status ?? 500, error.status ? error.message : 'The server could not complete this request.');
+    send(response, error.status ?? 500, {
+      error: error.status ? error.message : 'The server could not complete this request.', fields: error.fields
+    });
   }
 });
 server.listen(port, '127.0.0.1', () => console.log(`LARA workspace • http://127.0.0.1:${server.address().port}/`));

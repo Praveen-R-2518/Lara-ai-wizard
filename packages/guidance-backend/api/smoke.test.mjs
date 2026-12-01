@@ -23,8 +23,8 @@ test('source review, app-scoped retrieval and validated session progression', { 
     once(server, 'exit').then(([code]) => { throw new Error(`Backend exited with code ${code}.`); })
   ]);
 
-  async function api(path, body, expected = 200) {
-    const options = body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {};
+  async function api(path, body, expected = 200, headers = {}) {
+    const options = body ? { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) } : {};
     const response = await fetch(base + path, options);
     assert.equal(response.status, expected, path);
     return response.json();
@@ -37,7 +37,13 @@ test('source review, app-scoped retrieval and validated session progression', { 
   assert.equal(overview.applications.length, 2);
   assert.ok(overview.workflows.every(workflow => workflow.verification.valid));
   assert.deepEqual(await api('/api/analyze', { id: 'demo-shop' }), { routes: 4, workflows: 3 });
-  const customApp = await api('/api/applications', { name: 'Sample host', url: 'https://example.test/' }, 201);
+  const invalid = await api('/api/applications', { name: ' ', url: 'file:///tmp/test' }, 400);
+  assert.deepEqual(Object.keys(invalid.fields), ['name', 'url']);
+  const customApp = await api('/api/applications', { name: 'Sample host', url: 'https://example.test/app/' }, 201);
+  const duplicate = await api('/api/applications', { name: ' sample HOST ', url: 'https://EXAMPLE.test/app#home' }, 409);
+  assert.deepEqual(Object.keys(duplicate.fields), ['name', 'url']);
+  const setup = async () => (await api(`/api/application?app=${customApp.id}`)).app.setup;
+  assert.equal((await setup()).status, 'needs-analysis');
   const definition = { id: 'send-message', title: 'Send message', aliases: [], seed: 'published',
     steps: [{ route: 'home', target: 'send', action: 'success', instruction: 'Send the message.' }] };
   const source = (workflows, targets) => `<section data-route="home">${targets}</section>
@@ -48,12 +54,21 @@ test('source review, app-scoped retrieval and validated session progression', { 
   const customId = `${customApp.id}:send-message`;
   await api('/api/workflows/status', { id: customId, status: 'approved' }, 409);
   await api('/api/analyze', { id: customApp.id, source: source([definition], sendButton) });
+  assert.equal((await setup()).status, 'needs-workflow');
   assert.deepEqual(await api(`/api/guides?app=${customApp.id}`), []);
   await api('/api/workflows/status', { id: customId, status: 'approved' });
   await api('/api/workflows/status', { id: customId, status: 'published' });
   assert.deepEqual(await api(`/api/guides?app=${customApp.id}`), ['Send message']);
+  assert.equal((await setup()).status, 'needs-sdk');
+  await api('/api/sdk/check', { app: customApp.id, page: 'https://example.test/application' }, 409, { Origin: 'https://example.test' });
+  await api('/api/sdk/check', { app: customApp.id, page: 'https://example.test/app/' }, 409, { Origin: 'https://different.test' });
+  assert.equal((await setup()).status, 'needs-sdk');
+  const { checked } = await api('/api/sdk/check', { app: customApp.id, page: 'https://example.test/app/screen' }, 200, { Origin: 'https://example.test' });
+  assert.deepEqual(await setup(), { status: 'live', sdk_checked: checked });
+  assert.deepEqual((await api('/api/applications')).find(item => item.id === customApp.id).setup, { status: 'live', sdk_checked: checked });
   await api('/api/analyze', { id: customApp.id, source: source([{ ...definition, id: 'other-message' }], sendButton) });
   assert.deepEqual(await api(`/api/guides?app=${customApp.id}`), []);
+  assert.equal((await setup()).status, 'needs-workflow');
   const customKnowledge = JSON.stringify({ description: 'Sample messaging tool.',
     answers: [{ question: 'Where can I check delivery?', answer: 'Open the Delivery screen.', aliases: ['check delivery'] }] });
   const annotatedSource = source([definition], sendButton) +
