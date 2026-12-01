@@ -95,3 +95,4 @@
   .chat-heading { padding:6px 9px; }
   .lara-chat-popup { right:10px; bottom:10px; }
 }
+.chat-interface .chat-form .chat-mic[aria-pressed="true"] { background:#b4233a; color:white; }

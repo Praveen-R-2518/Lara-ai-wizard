@@ -65,6 +65,8 @@ export function mountChat(container, { apps, appId, compact = false, onApp, onWa
   let sending = false;
   let listening = false;
   let voiceStatus = '';
+  let stopRecording;
+  let recording = false;
   const name = () => apps.find(app => app.id === selected)?.name ?? 'your application';
   const threadUrl = () => `/#conversations/${encodeURIComponent(selected ?? '')}`;
   if (!selected) {
@@ -111,7 +113,10 @@ export function mountChat(container, { apps, appId, compact = false, onApp, onWa
     if (expand) expand.href = threadUrl();
     newChat.disabled = data.busy;
     form.querySelector('.chat-send').disabled = data.busy || listening;
-    mic.disabled = data.busy || listening;
+    mic.disabled = listening ? !recording : data.busy;
+    mic.setAttribute('aria-label', recording ? 'Stop recording' : 'Speak a message');
+    mic.setAttribute('aria-pressed', String(recording));
+    mic.title = recording ? 'Stop recording' : 'Speak a message';
     status.textContent = voiceStatus || data.error || (sending && data.busy ? 'LARA is finding an answer…' : '');
     history.innerHTML = data.threads.length ? data.threads.map(thread =>
       `<button type="button" class="chat-thread" data-thread="${escapeHtml(thread.id)}" aria-pressed="${thread.id === data.thread}" ${data.busy ? 'disabled' : ''}>
@@ -172,6 +177,11 @@ export function mountChat(container, { apps, appId, compact = false, onApp, onWa
     }
   });
   mic.addEventListener('click', async () => {
+    if (listening) {
+      if (recording) stopRecording.abort();
+      return;
+    }
+    stopRecording = new AbortController();
     listening = true;
     const app = selected;
     const data = model(app);
@@ -181,14 +191,21 @@ export function mountChat(container, { apps, appId, compact = false, onApp, onWa
     voiceStatus = 'Starting microphone…';
     render();
     try {
-      const speech = await captureSpeech({ onStatus: message => {
-        if (sameDraft()) { voiceStatus = message; render(); }
-      } });
+      const speech = await captureSpeech({
+        stopSignal: stopRecording.signal,
+        onStatus: (message, canStop = false) => {
+          recording = canStop;
+          if (sameDraft()) { voiceStatus = message; render(); }
+          else if (canStop) stopRecording.abort();
+        }
+      });
       if (sameDraft()) input.value = [input.value.trimEnd(), speech].filter(Boolean).join(' ').slice(0, input.maxLength);
     } catch (error) {
       if (sameDraft()) data.error = error.message;
     } finally {
       listening = false;
+      recording = false;
+      stopRecording = undefined;
       voiceStatus = '';
       render();
       if (sameDraft() && input.getClientRects().length) input.focus();
