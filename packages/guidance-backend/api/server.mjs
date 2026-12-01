@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { extractApplication } from '../../code-analyzer/parser/source-map.mjs';
+import { diffSourceRoutes, extractApplication } from '../../code-analyzer/parser/source-map.mjs';
 import { verifyWorkflow } from '../../code-analyzer/verifier/verify.mjs';
 import { matchWorkflow } from '../agent/nlu/match.mjs';
 import { answerQuestion } from '../agent/nlu/answer.mjs';
@@ -43,26 +43,56 @@ function analyze(app, markup, initial = false) {
   } catch (error) {
     throw new RequestError(422, error.message);
   }
+  const now = time();
+  const previous = latestRevision(app.id);
+  const changes = diffSourceRoutes(previous ? JSON.parse(previous.route_map) : [], source.routes);
+  const workflows = source.workflows.map(definition => ({ ...definition, verification: verifyWorkflow(definition, source.routes) }));
+  db.prepare("UPDATE analysis_runs SET state='superseded' WHERE app_id=? AND state='staged'").run(app.id);
+  const revision = db.prepare(`INSERT INTO analysis_runs(app_id, source_hash, route_map, workflow_count, analyzed, knowledge, state, changes, staged_workflows)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(app.id, hash(markup), JSON.stringify(source.routes), workflows.length, now,
+    JSON.stringify(source.knowledge), initial ? 'applied' : 'staged', JSON.stringify(changes), JSON.stringify(workflows));
+  if (initial) applyWorkflows(app.id, workflows, true);
+  log(app.id, initial ? 'Application connected' : 'Source revision staged',
+    initial ? app.name : `Revision ${revision.lastInsertRowid}`, initial ? 'apps' : 'scan');
+  return { revision: revision.lastInsertRowid, routes: source.routes.length, workflows: workflows.length, changes };
+}
+
+function applyWorkflows(appId, workflows, initial = false) {
   const seen = new Set();
   const now = time();
   const update = db.prepare("INSERT INTO workflows VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET title=excluded.title, status=excluded.status, version=workflows.version+1, definition=excluded.definition, updated=excluded.updated WHERE workflows.definition<>excluded.definition OR workflows.status='archived'");
-  for (const definition of source.workflows) {
-    const verification = verifyWorkflow(definition, source.routes);
-    const status = initial && definition.seed === 'published' && verification.valid ? 'published' : 'under-review';
-    const id = `${app.id}:${definition.id}`;
+  for (const definition of workflows) {
+    const status = initial && definition.seed === 'published' && definition.verification.valid ? 'published' : 'under-review';
+    const id = `${appId}:${definition.id}`;
     seen.add(id);
-    update.run(id, app.id, definition.title, status, 1, JSON.stringify({ ...definition, verification }), now);
+    update.run(id, appId, definition.title, status, 1, JSON.stringify(definition), now);
   }
-  const existing = db.prepare("SELECT id FROM workflows WHERE app_id=? AND status<>'archived'").all(app.id);
+  const existing = db.prepare("SELECT id FROM workflows WHERE app_id=? AND status<>'archived'").all(appId);
   const archive = db.prepare("UPDATE workflows SET status='archived', updated=? WHERE id=?");
   for (const { id } of existing) {
     if (!seen.has(id)) archive.run(now, id);
   }
-  db.prepare('INSERT INTO analysis_runs(app_id, source_hash, route_map, workflow_count, analyzed, knowledge) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(app.id, hash(markup), JSON.stringify(source.routes), source.workflows.length, now, JSON.stringify(source.knowledge));
-  log(app.id, initial ? 'Application connected' : 'Source analysis completed',
-    initial ? app.name : `${source.routes.length} screens · ${source.workflows.length} workflows`, initial ? 'apps' : 'scan');
-  return { routes: source.routes.length, workflows: source.workflows.length };
+}
+
+function applyRevision(appId, revisionId) {
+  requireApp(appId);
+  const run = latestRevision(appId);
+  if (!run || run.state !== 'staged' || run.id !== revisionId) throw new RequestError(409, 'This revision is no longer staged. Refresh Source analysis to inspect the latest revision.');
+  const previous = latestRun(appId);
+  const changes = diffSourceRoutes(previous ? JSON.parse(previous.route_map) : [], JSON.parse(run.route_map));
+  const workflows = JSON.parse(run.staged_workflows);
+  applyWorkflows(appId, workflows);
+  const review = db.prepare("UPDATE workflows SET status='under-review', updated=? WHERE id=? AND status IN ('approved','published')");
+  const affected = new Set(changes.filter(item => item.change !== 'added')
+    .map(item => item.target ? `${item.route}/${item.target}` : item.route));
+  for (const workflow of workflows) {
+    if (workflow.steps.some(step => affected.has(step.route) || affected.has(`${step.route}/${step.target}`))) {
+      review.run(time(), `${appId}:${workflow.id}`);
+    }
+  }
+  db.prepare("UPDATE analysis_runs SET state='applied' WHERE id=?").run(run.id);
+  log(appId, 'Source revision applied', `Revision ${run.id}`, 'scan');
+  return { revision: run.id };
 }
 
 for (const app of builtins) {
@@ -71,7 +101,7 @@ for (const app of builtins) {
     const exists = db.prepare('SELECT id FROM applications WHERE id = ?').get(app.id);
     if (!exists) db.prepare('INSERT INTO applications VALUES (?, ?, ?, ?, ?)').run(app.id, app.name, app.route, app.source, time());
     if (app.id === 'demo-shop') db.prepare("UPDATE applications SET name=? WHERE id=? AND name='Demo Shop'").run(app.name, app.id);
-    const last = latestRun(app.id);
+    const last = latestRevision(app.id);
     if (!last || last.source_hash !== hash(markup)) analyze(app, markup, !exists);
   });
 }
@@ -130,7 +160,7 @@ function dashboard() {
 }
 
 const applicationQuery = `SELECT a.id, a.name, a.base_url AS url, a.source IS NOT NULL AS built_in, a.created, c.checked AS sdk_checked,
-  (SELECT MAX(analyzed) FROM analysis_runs WHERE app_id=a.id) AS analyzed,
+  (SELECT MAX(analyzed) FROM analysis_runs WHERE app_id=a.id AND state='applied') AS analyzed,
   EXISTS(SELECT 1 FROM workflows WHERE app_id=a.id AND status='published') AS published
   FROM applications a LEFT JOIN sdk_checks c ON c.app_id=a.id`;
 
@@ -147,6 +177,10 @@ function appList() {
 }
 
 function latestRun(appId) {
+  return db.prepare("SELECT * FROM analysis_runs WHERE app_id=? AND state='applied' ORDER BY id DESC LIMIT 1").get(appId);
+}
+
+function latestRevision(appId) {
   return db.prepare('SELECT * FROM analysis_runs WHERE app_id=? ORDER BY id DESC LIMIT 1').get(appId);
 }
 
@@ -220,8 +254,8 @@ function appDetails(app) {
       json_extract(s.snapshot, '$.title'), 'check', s.ended
     FROM sessions s JOIN workflows w ON w.id=s.workflow_id WHERE w.app_id=? AND s.ended IS NOT NULL
   ) ORDER BY created DESC LIMIT 30`).all(app.id, app.id);
-  const runs = db.prepare('SELECT source_hash, route_map, workflow_count, analyzed FROM analysis_runs WHERE app_id=? ORDER BY id DESC LIMIT 20')
-    .all(app.id).map(({ route_map, ...run }) => ({ ...run, route_count: JSON.parse(route_map).length }));
+  const runs = db.prepare('SELECT id, state, changes, source_hash, route_map, workflow_count, analyzed FROM analysis_runs WHERE app_id=? ORDER BY id DESC LIMIT 20')
+    .all(app.id).map(({ route_map, changes, ...run }) => ({ ...run, changes: JSON.parse(changes), route_count: JSON.parse(route_map).length }));
   const versions = new Map();
   for (const { workflow_id, ...version } of db.prepare(`SELECT v.workflow_id, v.version, v.title, v.recorded,
     json_array_length(v.definition, '$.steps') AS step_count
@@ -230,7 +264,7 @@ function appDetails(app) {
     versions.get(workflow_id).push(version);
   }
   const workflows = scopedWorkflows(app.id).map(workflow => ({ ...workflow, versions: versions.get(workflow.id) ?? [] }));
-  return { app, workflows, sessions, activity, runs,
+  return { app, workflows, sessions, activity, runs, applied: last?.analyzed ?? null,
     routes: last ? JSON.parse(last.route_map) : [], knowledge: last ? JSON.parse(last.knowledge) : {} };
 }
 
@@ -305,11 +339,14 @@ async function api(request, response, path) {
   if (path === '/api/analyze') {
     const app = db.prepare('SELECT id, name, source FROM applications WHERE id=?').get(String(input.id ?? ''));
     if (!app) throw new RequestError(404, 'Application not found.');
-    const markup = app.source ? readFileSync(resolve(root, app.source), 'utf8') : input.source;
-    if (typeof markup !== 'string' || !markup.trim() || Buffer.byteLength(markup) > 1024 * 1024) {
-      throw new RequestError(400, 'Choose an annotated HTML file up to 1 MB.');
+    const markup = input.source === undefined && app.source ? readFileSync(resolve(root, app.source), 'utf8') : input.source;
+    if (typeof markup !== 'string' || !markup.trim() || markup.includes('\0') || Buffer.byteLength(markup) > 1024 * 1024) {
+      throw new RequestError(400, 'Choose a non-empty UTF-8 annotated HTML file up to 1 MB.');
     }
     return send(response, 200, transaction(() => analyze(app, markup)));
+  }
+  if (path === '/api/analyze/apply') {
+    return send(response, 200, transaction(() => applyRevision(input.app, input.revision)));
   }
   if (path === '/api/workflows/status') {
     const workflow = db.prepare('SELECT * FROM workflows WHERE id=?').get(String(input.id ?? ''));

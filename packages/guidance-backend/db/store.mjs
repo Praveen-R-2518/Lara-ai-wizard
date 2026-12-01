@@ -62,6 +62,9 @@ export function openStore(file) {
   `);
   for (const [table, column, type] of [
     ['analysis_runs', 'knowledge', "TEXT NOT NULL DEFAULT '{}'"],
+    ['analysis_runs', 'state', "TEXT NOT NULL DEFAULT 'applied'"],
+    ['analysis_runs', 'changes', "TEXT NOT NULL DEFAULT '[]'"],
+    ['analysis_runs', 'staged_workflows', "TEXT NOT NULL DEFAULT '[]'"],
     ['activity', 'app_id', 'TEXT REFERENCES applications(id)']
   ]) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some(field => field.name === column)) {
