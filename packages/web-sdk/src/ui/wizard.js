@@ -179,4 +179,6 @@ export function mountLara({ app, appName = 'Application', host, navigate }) {
   }, true);
   document.addEventListener('lara:route', () => render(undefined, true));
   document.addEventListener('lara:success', e => capture('success', e.detail?.target));
+  // Setup reporting must not interrupt chat or an active walkthrough.
+  request('/api/sdk/check', { app, page: location.origin + location.pathname }).catch(() => {});
 }

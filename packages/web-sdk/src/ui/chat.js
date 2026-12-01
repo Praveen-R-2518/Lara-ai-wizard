@@ -9,7 +9,11 @@ export async function api(path, body) {
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
   const response = await fetch(path, options);
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error ?? 'LARA couldn’t complete the request.');
+  if (!response.ok) {
+    const error = new Error(data.error ?? 'LARA couldn’t complete the request.');
+    error.fields = data.fields;
+    throw error;
+  }
   return data;
 }
 
