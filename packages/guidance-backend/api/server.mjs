@@ -162,7 +162,15 @@ function appDetails(app) {
   ) ORDER BY created DESC LIMIT 30`).all(app.id, app.id);
   const runs = db.prepare('SELECT source_hash, route_map, workflow_count, analyzed FROM analysis_runs WHERE app_id=? ORDER BY id DESC LIMIT 20')
     .all(app.id).map(({ route_map, ...run }) => ({ ...run, route_count: JSON.parse(route_map).length }));
-  return { app, workflows: scopedWorkflows(app.id), sessions, activity, runs,
+  const versions = new Map();
+  for (const { workflow_id, ...version } of db.prepare(`SELECT v.workflow_id, v.version, v.title, v.recorded,
+    json_array_length(v.definition, '$.steps') AS step_count
+    FROM workflow_versions v JOIN workflows w ON w.id=v.workflow_id WHERE w.app_id=? ORDER BY v.version DESC`).all(app.id)) {
+    if (!versions.has(workflow_id)) versions.set(workflow_id, []);
+    versions.get(workflow_id).push(version);
+  }
+  const workflows = scopedWorkflows(app.id).map(workflow => ({ ...workflow, versions: versions.get(workflow.id) ?? [] }));
+  return { app, workflows, sessions, activity, runs,
     routes: last ? JSON.parse(last.route_map) : [], knowledge: last ? JSON.parse(last.knowledge) : {} };
 }
 

@@ -61,7 +61,11 @@ test('source review, app-scoped retrieval and validated session progression', { 
   await api('/api/analyze', { id: customApp.id, source: annotatedSource });
   const customChat = await api('/api/chat', { app: customApp.id, question: 'Where can I check delivery?' });
   assert.equal(customChat.messages[1].content, 'Open the Delivery screen.');
-  assert.equal((await api(`/api/application?app=${customApp.id}`)).knowledge.description, 'Sample messaging tool.');
+  const customDetails = await api(`/api/application?app=${customApp.id}`);
+  assert.equal(customDetails.knowledge.description, 'Sample messaging tool.');
+  const versioned = customDetails.workflows.find(workflow => workflow.id === customId);
+  assert.deepEqual(versioned.versions.map(item => item.version), [3, 2, 1]);
+  assert.ok(versioned.versions.every(item => item.title === definition.title && item.step_count === 1));
   assert.deepEqual(await api('/api/guides?app=demo-desk'), ['Create a new customer']);
   const track = { app: 'demo-shop', query: 'Where is my order?' };
   const id = 'demo-shop:track-order';
