@@ -34,7 +34,7 @@ function extractKnowledge(scripts) {
   };
 }
 
-function extractRoutes(markup) {
+function extractRoutes(markup, rejectDuplicateTargets) {
   const routes = new Map();
   const sections = [];
   let active;
@@ -62,25 +62,25 @@ function extractRoutes(markup) {
     if (!Object.hasOwn(attrs, 'data-lara')) continue;
     const id = attrs['data-lara'];
     if (!stableId.test(id)) throw new Error(`Invalid target ID "${id}" in route "${active.route}". ${idRepair}`);
-    if (active.targets.includes(id)) {
+    if (rejectDuplicateTargets && active.targets.includes(id)) {
       throw new Error(`Duplicate target ID "${id}" in route "${active.route}". Give each control in this route a unique data-lara value and update its workflow step references.`);
     }
     const constraints = Object.fromEntries(['type', 'required', 'minlength', 'maxlength', 'pattern', 'min', 'max']
       .filter(key => Object.hasOwn(attrs, key)).map(key => [key, key === 'required' ? true : attrs[key]]));
     active.targets.push(id);
     active.controls.push({ id, type, label: (attrs['aria-label'] || text || id.replaceAll('-', ' ')).slice(0, 100),
-      destination: attrs.href?.startsWith('#') ? attrs.href.slice(1) : null, constraints });
+      destination: attrs.href?.startsWith('#') ? attrs.href.slice(1) : (attrs.href ?? null), constraints });
   }
   if (active) throw new Error(`Route "${active.route}" is missing its closing </section>. Close the route section before the next screen.`);
   if (!routes.size) throw new Error('No annotated routes found. Add a section such as <section data-route="home">…</section>.');
   return [...routes.values()];
 }
 
-export function extractApplication(source) {
+export function extractApplication(source, { rejectDuplicateTargets = false } = {}) {
   const scripts = [];
-  const markup = source.replace(/<!--[\s\S]*?-->/g, '').replace(/<(script|style)\b((?:"[^"]*"|'[^']*'|[^"'<>])*)>([\s\S]*?)<\/\1\s*>/gi,
+  const markup = source.replace(/<!--[\s\S]*?-->|<(script|style)\b((?:"[^"]*"|'[^']*'|[^"'<>])*)>([\s\S]*?)<\/\1\s*>/gi,
     (_, tag, raw, content) => {
-      if (tag.toLowerCase() === 'script') scripts.push({ attrs: attributes(raw), content });
+      if (tag?.toLowerCase() === 'script') scripts.push({ attrs: attributes(raw), content });
       return '';
     });
   const workflows = readAnnotation(scripts, 'lara-workflows', true);
@@ -111,7 +111,7 @@ export function extractApplication(source) {
       id, title: title.trim(), aliases, seed,
       steps: steps.map(({ route, target, action, instruction }) => ({ route, target, action, instruction }))
     })),
-    routes: extractRoutes(markup), knowledge: extractKnowledge(scripts)
+    routes: extractRoutes(markup, rejectDuplicateTargets), knowledge: extractKnowledge(scripts)
   };
 }
 
