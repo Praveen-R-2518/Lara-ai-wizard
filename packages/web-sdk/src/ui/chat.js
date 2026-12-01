@@ -64,6 +64,7 @@ export function mountChat(container, { apps, appId, compact = false, onApp, onWa
   let selected = apps.some(app => app.id === appId) ? appId : apps[0]?.id;
   let sending = false;
   let listening = false;
+  let voiceStatus = '';
   const name = () => apps.find(app => app.id === selected)?.name ?? 'your application';
   const threadUrl = () => `/#conversations/${encodeURIComponent(selected ?? '')}`;
   if (!selected) {
@@ -111,7 +112,7 @@ export function mountChat(container, { apps, appId, compact = false, onApp, onWa
     newChat.disabled = data.busy;
     form.querySelector('.chat-send').disabled = data.busy || listening;
     mic.disabled = data.busy || listening;
-    status.textContent = data.error || (listening ? 'Listening…' : sending && data.busy ? 'LARA is finding an answer…' : '');
+    status.textContent = voiceStatus || data.error || (sending && data.busy ? 'LARA is finding an answer…' : '');
     history.innerHTML = data.threads.length ? data.threads.map(thread =>
       `<button type="button" class="chat-thread" data-thread="${escapeHtml(thread.id)}" aria-pressed="${thread.id === data.thread}" ${data.busy ? 'disabled' : ''}>
         ${icon('chat')}<span>${escapeHtml(thread.title)}</span></button>`).join('') : '<p class="chat-history-empty">Your chats will appear here.</p>';
@@ -163,7 +164,7 @@ export function mountChat(container, { apps, appId, compact = false, onApp, onWa
     }
   }
 
-  form.addEventListener('submit', event => { event.preventDefault(); send(input.value); });
+  form.addEventListener('submit', event => { event.preventDefault(); if (!listening) send(input.value); });
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
@@ -173,17 +174,29 @@ export function mountChat(container, { apps, appId, compact = false, onApp, onWa
   mic.addEventListener('click', async () => {
     listening = true;
     const app = selected;
+    const data = model(app);
+    const thread = data.thread;
+    const sameDraft = () => app === selected && data.thread === thread && input.isConnected;
+    data.error = '';
+    voiceStatus = 'Starting microphone…';
     render();
     try {
-      const speech = await captureSpeech();
-      if (app === selected && input.isConnected) input.value = speech;
-    } catch (error) { model(app).error = error.message; } finally {
+      const speech = await captureSpeech({ onStatus: message => {
+        if (sameDraft()) { voiceStatus = message; render(); }
+      } });
+      if (sameDraft()) input.value = [input.value.trimEnd(), speech].filter(Boolean).join(' ').slice(0, input.maxLength);
+    } catch (error) {
+      if (sameDraft()) data.error = error.message;
+    } finally {
       listening = false;
+      voiceStatus = '';
       render();
+      if (sameDraft() && input.getClientRects().length) input.focus();
     }
   });
   container.querySelector('select')?.addEventListener('change', event => {
     selected = event.target.value;
+    voiceStatus = '';
     input.value = '';
     onApp?.(selected);
     render();
