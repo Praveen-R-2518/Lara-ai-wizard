@@ -13,27 +13,41 @@ export const appUrl = (app, tab = 'details') => `#applications/${encodeURICompon
 
 export const tabs = {
   details: ['Details', 'apps'],
+  source: ['Source analysis', 'scan'],
   knowledge: ['Knowledge base', 'book'],
   workflows: ['Workflows', 'workflow'],
   sessions: ['Guidance sessions', 'sessions'],
-  activity: ['Recent activity', 'clock']
+  activity: ['Activity', 'clock']
 };
 
 const empty = message => `<p class="empty">${message}</p>`;
 const cardHeader = (name, detail) => `<header class="card-header"><h2>${name}</h2><p>${detail}</p></header>`;
 const table = (columns, rows) => `<div class="table-wrap"><table><thead><tr>${columns.map(title => `<th scope="col">${title}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
 
-function applicationCards(apps, action) {
+function applicationCards(apps, action, emptyMessage = 'No applications are registered yet.') {
   return apps.length ? `<div class="app-grid">${apps.map((app, index) => `<article class="app-card card">
       <div class="app-card-top"><span class="tile ${index % 2 ? 'ice' : ''}">${icon(index % 2 ? 'layers' : 'apps')}</span><span class="app-kind">${app.built_in ? 'Demo host' : 'Registered host'}</span></div>
       <h2>${esc(app.name)}</h2><p>${esc(app.built_in ? (app.id === 'demo-shop' ? 'Sample storefront and checkout tasks.' : 'Sample customer directory and contact management.') : app.url)}</p>
       <div class="app-card-actions">${action(app)}</div>
-    </article>`).join('')}</div>` : empty('No applications are registered yet.');
+    </article>`).join('')}</div>` : empty(emptyMessage);
 }
 
 export function applicationDirectory(apps) {
-  return `<div class="page-heading"><div><h1>Applications</h1><p>View the details, knowledge, and guidance for each registered application.</p></div></div>
-    ${applicationCards(apps, app => link('View application', 'arrow', appUrl(app.id), 'flat'))}`;
+  return `<div class="page-heading"><div><h1>Applications</h1><p>View the details, knowledge, and guidance for each registered application.</p></div>
+    ${button('Register application', 'plus', 'primary', 'data-register')}</div>
+    <div class="filter application-filter"><input type="search" id="app-search" aria-label="Search applications" placeholder="Search applications…">
+      <select id="app-status" aria-label="Application status"><option value="">All statuses</option><option value="analyzed">Analyzed</option>
+      <option value="pending-analysis">Pending analysis</option></select></div>
+    <div id="application-results">${directoryResults(apps)}</div>`;
+}
+
+export function directoryResults(apps, search = '', status = '') {
+  const analysisStatus = app => app.analyzed ? 'analyzed' : 'pending-analysis';
+  const matching = apps.filter(app => (!status || analysisStatus(app) === status)
+    && [app.name, app.url].some(value => value.toLowerCase().includes(search)));
+  return applicationCards(matching, app =>
+    link('View application', 'arrow', appUrl(app.id), 'flat') + pill(analysisStatus(app)),
+    apps.length ? 'No applications match your search and status filter.' : undefined);
 }
 
 export function demoLauncher(apps) {
@@ -54,11 +68,29 @@ function details({ app, routes, knowledge, workflows, runs }) {
     <div class="detail-grid"><section class="card inset"><h2>Application profile</h2><p>${esc(knowledge.description || 'Import annotated source to add an application description and teach LARA about this app.')}</p>
       <dl><div><dt>Application ID</dt><dd><code>${esc(app.id)}</code></dd></div><div><dt>Host URL</dt><dd><a href="${esc(app.url)}">${esc(app.built_in ? location.origin + app.url : app.url)}</a></dd></div>
         <div><dt>Registered</dt><dd>${date(app.created)}</dd></div><div><dt>SDK</dt><dd>${app.built_in ? 'Embedded in host' : 'Available for integration'}</dd></div></dl></section>
-    <section class="card inset"><h2>Source analysis</h2><p>${last ? 'Review the detected screens, controls and documented answers.' : 'Upload an annotated HTML file to extract screens, controls and workflow candidates.'}</p>
+    ${sourceOverview(app, last)}</div>`;
+}
+
+function sourceActions(app) {
+  return app.built_in ? button('Analyze source', 'scan', 'outline', `data-analyze="${esc(app.id)}"`) :
+    button('Import source', 'scan', 'primary', `data-import="${esc(app.id)}"`);
+}
+
+function sourceOverview(app, last) {
+  return `<section class="card inset"><h2>Source analysis</h2><p>${last ? 'Review the detected screens, controls and documented answers.' : 'Upload an annotated HTML file to extract screens, controls and workflow candidates.'}</p>
       <dl><div><dt>Source</dt><dd>${app.built_in ? 'Bundled HTML' : 'HTML import'}</dd></div><div><dt>Last analyzed</dt><dd>${date(last?.analyzed)}</dd></div></dl>
-      <div class="actions">${app.built_in ? button('Analyze source', 'scan', 'outline', `data-analyze="${esc(app.id)}"`) :
-        button('Import source', 'scan', 'primary', `data-import="${esc(app.id)}"`)}
-      ${last ? link('View knowledge', 'arrow', appUrl(app.id, 'knowledge'), 'flat') : ''}</div></section></div>`;
+      <div class="actions">${sourceActions(app)}
+      ${last ? link('View knowledge', 'arrow', appUrl(app.id, 'knowledge'), 'flat') : ''}</div></section>`;
+}
+
+function source({ app, runs }) {
+  return sourceOverview(app, runs[0]) + analysisRuns(runs);
+}
+
+function analysisRuns(runs) {
+  return `<section class="card">${cardHeader('Analysis runs', 'Source fingerprints and extraction results for this application.')}
+    ${runs.length ? table(['Analyzed', 'Source fingerprint', 'Screens', 'Workflows'], runs.map(run =>
+      `<tr><td>${date(run.analyzed)}</td><td><code title="${esc(run.source_hash)}">${esc(run.source_hash.slice(0, 12))}</code></td><td>${run.route_count}</td><td>${run.workflow_count}</td></tr>`)) : empty('No analysis runs yet.')}</section>`;
 }
 
 function knowledge({ routes, knowledge, runs }) {
@@ -72,9 +104,7 @@ function knowledge({ routes, knowledge, runs }) {
     <section class="card">${cardHeader('Documented answers', 'Questions LARA can answer from this application’s knowledge annotation.')}
     ${knowledge.answers?.length ? `<div class="faq-list">${knowledge.answers.map(item =>
       `<details><summary>${esc(item.question)}${icon('chevron')}</summary><p>${esc(item.answer)}</p></details>`).join('')}</div>` : empty('No answers have been documented for this application.')}</section>
-    <section class="card">${cardHeader('Analysis runs', 'Source fingerprints and extraction results for this application.')}
-    ${runs.length ? table(['Analyzed', 'Source fingerprint', 'Screens', 'Workflows'], runs.map(run =>
-      `<tr><td>${date(run.analyzed)}</td><td><code title="${esc(run.source_hash)}">${esc(run.source_hash.slice(0, 12))}</code></td><td>${run.route_count}</td><td>${run.workflow_count}</td></tr>`)) : empty('No analysis runs yet.')}</section>`;
+    ${analysisRuns(runs)}`;
 }
 
 export function workflowTable(workflows) {
@@ -105,13 +135,16 @@ function activity({ activity }) {
       empty('There is no recorded activity for this application yet.')}</section>`;
 }
 
-const panels = { details, knowledge, workflows: workflowPanel, sessions, activity };
+const panels = { details, source, knowledge, workflows: workflowPanel, sessions, activity };
 export function applicationWorkspace(info, tab) {
   const { app } = info;
   return `<a class="back-link" href="#applications">← All applications</a>
     <div class="page-heading app-heading"><div class="app-heading-title"><span class="tile">${icon('apps')}</span><div><h1>${esc(app.name)}</h1>
       <p>${esc(app.built_in ? location.origin + app.url : app.url)}</p></div></div><div class="actions">
-      ${link('Open host', 'external', app.url)}${link('Chat about this app', 'chat', `#conversations/${encodeURIComponent(app.id)}`, 'primary')}</div></div>
+      ${link('Open host', 'external', app.url)}${link('Chat about this app', 'chat', `#conversations/${encodeURIComponent(app.id)}`, 'primary')}
+      <details class="action-menu"><summary class="btn outline">More actions</summary><div class="menu-panel">
+        ${sourceActions(app)}<a href="${appUrl(app.id, 'activity')}">View activity</a>
+      </div></details></div></div>
     <nav class="app-tabs" aria-label="${esc(app.name)} sections">${Object.entries(tabs).map(([id, [text, symbol]]) =>
       `<a href="${appUrl(app.id, id)}" ${id === tab ? 'aria-current="page"' : ''}>${icon(symbol)}${text}</a>`).join('')}</nav>
     <div class="panel-stack">${panels[tab](info)}</div>`;
