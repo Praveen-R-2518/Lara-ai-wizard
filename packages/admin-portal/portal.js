@@ -166,9 +166,16 @@ function register(source) {
 }
 
 function importSource(app, source) {
-  openDialog(`<h2 id="dialog-title">Import application source</h2><p>Choose an annotated HTML file for ${esc(app.name)}.</p>
+  openDialog(`<h2 id="dialog-title">Import application source</h2><p>Choose a UTF-8 annotated HTML file up to 1 MB for ${esc(app.name)}. The import stages a revision for review.</p>
     <form id="source-form" data-app="${esc(app.id)}"><label>HTML file<input name="source" type="file" accept=".html,.htm,text/html" required></label>
-      ${formError}<div class="actions"><button class="btn primary">Analyze source</button>${button('Cancel', 'close', 'outline', 'data-close')}</div></form>`, source);
+      ${formError}<div class="actions"><button class="btn primary">Stage revision</button>${button('Cancel', 'close', 'outline', 'data-close')}</div></form>`, source);
+}
+
+async function showStaged(app, result) {
+  showToast(`Revision #${result.revision} staged for review.`);
+  const next = appUrl(app, 'source');
+  if (location.hash === next) await show();
+  else location.hash = next;
 }
 
 function workflowDetails(item, source) {
@@ -266,13 +273,25 @@ document.addEventListener('click', async event => {
   if ('close' in control.dataset) return dialog.close();
   if ('register' in control.dataset) return register(control);
   if (control.dataset.import && info) return importSource(info.app, control);
+  if (control.dataset.applySource && info) {
+    openDialog(`<h2 id="dialog-title">Apply source revision?</h2>
+      <p>Applying changes updates the knowledge base. Changed workflows and workflows with changed controls return to review. Removed workflows are archived.</p>
+      ${formError}<div class="actions">${button('Confirm apply revision', 'check', 'primary',
+        `data-confirm-source="${esc(control.dataset.applySource)}" data-app="${esc(info.app.id)}"`)}
+      ${button('Cancel', 'close', 'outline', 'data-close')}</div>`, control);
+    return;
+  }
   if (control.dataset.workflow && info) return workflowDetails(info.workflows.find(item => item.id === control.dataset.workflow), control);
-  if (!control.dataset.analyze && !control.dataset.next) return;
+  if (!control.dataset.analyze && !control.dataset.next && !control.dataset.confirmSource) return;
   control.disabled = true;
   try {
     if (control.dataset.analyze) {
       const result = await api('/api/analyze', { id: control.dataset.analyze });
-      showToast(`Analyzed ${result.routes} screens and ${result.workflows} workflows.`);
+      return await showStaged(control.dataset.analyze, result);
+    } else if (control.dataset.confirmSource) {
+      await api('/api/analyze/apply', { app: control.dataset.app, revision: Number(control.dataset.confirmSource) });
+      dialog.close();
+      showToast('Source revision applied.');
     } else {
       await api('/api/workflows/status', { id: control.dataset.id, status: control.dataset.next });
       dialog.close();
@@ -292,11 +311,15 @@ dialog.addEventListener('submit', async event => {
   try {
     if (form.id === 'source-form') {
       const file = form.elements.source.files[0];
-      if (!file || file.size > 1024 * 1024) throw new Error('Choose an annotated HTML file up to 1 MB.');
-      const result = await api('/api/analyze', { id: form.dataset.app, source: await file.text() });
+      if (!file?.size || file.size > 1024 * 1024 || !/\.html?$/i.test(file.name)) {
+        throw new Error('Choose a non-empty .html or .htm file up to 1 MB.');
+      }
+      let source;
+      try { source = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()); }
+      catch { throw new Error('Save the HTML file with UTF-8 encoding and upload it again.'); }
+      const result = await api('/api/analyze', { id: form.dataset.app, source });
       dialog.close();
-      showToast(`Analyzed ${result.routes} screens and ${result.workflows} workflows.`);
-      await show();
+      await showStaged(form.dataset.app, result);
     } else {
       const { id } = await api('/api/applications', Object.fromEntries(new FormData(form)));
       dialog.close();

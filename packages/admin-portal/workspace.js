@@ -58,8 +58,8 @@ export function demoLauncher(apps) {
     ${applicationCards(apps, app => link('Start application', 'play', app.url))}`;
 }
 
-function details({ app, routes, knowledge, workflows, runs }) {
-  const last = runs[0];
+function details({ app, routes, knowledge, workflows, applied, runs }) {
+  const last = applied === undefined ? runs[0] : (applied ? { analyzed: applied } : undefined);
   const counts = [
     ['layers', routes.length, 'Analyzed screens'],
     ['target', routes.reduce((sum, route) => sum + route.targets.length, 0), 'Annotated controls'],
@@ -107,17 +107,58 @@ function sourceOverview(app, last) {
       ${last ? link('View knowledge', 'arrow', appUrl(app.id, 'knowledge'), 'flat') : ''}</div></section>`;
 }
 
+function changeList(changes) {
+  if (!changes?.length) return '<p>No route or target changes recorded.</p>';
+  return ['added', 'changed', 'removed'].map(kind => {
+    const items = changes.filter(item => item.change === kind);
+    return `<section><h3>${label(kind)} (${items.length})</h3>${items.length ? `<ul>${items.map(item =>
+      `<li>${label(item.kind)} <code>${esc(item.route)}${item.target ? ' / ' + esc(item.target) : ''}</code>
+        ${item.fields?.length ? `<small>${esc(item.fields.map(label).join(', '))}</small>` : ''}</li>`).join('')}</ul>` : '<p>None</p>'}</section>`;
+  }).join('');
+}
+
+function sdkInstructions(app) {
+  const example = `<link rel="stylesheet" href="/sdk/ui/chat.css">
+<link rel="stylesheet" href="/sdk/ui/wizard.css">
+<script type="module">
+  import { mountLara } from '/sdk/ui/wizard.js';
+  mountLara({
+    app: ${JSON.stringify(app.id)},
+    appName: ${JSON.stringify(app.name)},
+    host: document.querySelector('#app')
+  });
+</script>`;
+  return `<section class="card inset"><h2>SDK install and connection</h2>
+    <details class="source-install"><summary>SDK install instructions</summary>
+      <ol><li>Serve the SDK assets at <code>/sdk/</code> and proxy <code>/api/</code> to LARA from the registered host. Preserve the browser's Origin header.</li>
+      <li>Add this snippet after the host content and replace <code>#app</code> with the host container. Keep the registered application ID.</li>
+      <li>For client-side navigation, provide a navigation callback and dispatch <code>lara:route</code> after rendering the new screen.</li></ol>
+      <pre><code>${esc(example)}</code></pre></details>
+    <p role="status">${app.setup?.sdk_checked ? `Connection confirmed ${date(app.setup.sdk_checked)}.` : 'Waiting for the widget to start on the registered host.'}</p>
+    <div class="actions source-actions"><a class="btn outline" href="${esc(app.url)}" target="_blank" rel="noopener">Open registered host</a>
+      ${button('Refresh connection check', 'clock', 'outline', 'data-retry-details')}</div></section>`;
+}
+
 function source({ app, runs }) {
-  return sourceOverview(app, runs[0]) + analysisRuns(runs);
+  const staged = runs.find(run => run.state === 'staged');
+  return `<section class="card inset"><h2>Source options</h2><p>Upload annotated HTML to stage a revision for review.</p>
+    <div class="actions source-actions">${button('Upload annotated HTML', 'scan', 'primary', `data-import="${esc(app.id)}"`)}
+      ${app.built_in ? button('Analyze bundled HTML', 'book', 'outline', `data-analyze="${esc(app.id)}"`) : ''}</div></section>
+    ${staged ? `<section class="card inset staged-source"><h2>Staged revision #${staged.id}</h2>
+      <p>Review changes against the previous source revision before applying.</p><div class="source-diff">${changeList(staged.changes)}</div>
+      ${button('Apply revision', 'check', 'primary', `data-apply-source="${staged.id}"`)}</section>` : ''}
+    ${analysisRuns(runs)}${sdkInstructions(app)}`;
 }
 
 function analysisRuns(runs) {
-  return `<section class="card">${cardHeader('Analysis runs', 'Source fingerprints and extraction results for this application.')}
-    ${runs.length ? table(['Analyzed', 'Source fingerprint', 'Screens', 'Workflows'], runs.map(run =>
-      `<tr><td>${date(run.analyzed)}</td><td><code title="${esc(run.source_hash)}">${esc(run.source_hash.slice(0, 12))}</code></td><td>${run.route_count}</td><td>${run.workflow_count}</td></tr>`)) : empty('No analysis runs yet.')}</section>`;
+  return `<section class="card">${cardHeader('Analysis history', 'Source revisions and their differences from the previous revision.')}
+    ${runs.length ? table(['Revision', 'Analyzed', 'Source fingerprint', 'Screens', 'Workflows'], runs.map(run =>
+      `<tr><td>${run.id ? `#${run.id} · ` : ''}${pill(run.state ?? 'applied')}${run.state && run.state !== 'staged' ?
+        `<details class="source-history"><summary>View changes</summary>${changeList(run.changes)}</details>` : ''}</td>
+        <td>${date(run.analyzed)}</td><td><code title="${esc(run.source_hash)}">${esc(run.source_hash.slice(0, 12))}</code></td><td>${run.route_count}</td><td>${run.workflow_count}</td></tr>`)) : empty('No analysis runs yet.')}</section>`;
 }
 
-function knowledge({ routes, knowledge, runs }) {
+function knowledge({ routes, knowledge }) {
   return `<section class="card">${cardHeader('Screen map', 'Routes, annotated UI elements, and links extracted from the latest analysis.')}
     ${routes.length ? `<div class="route-list">${routes.map(route => {
       const controls = route.controls ?? route.targets.map(id => ({ id, label: id, type: 'control' }));
@@ -127,8 +168,7 @@ function knowledge({ routes, knowledge, runs }) {
     }).join('')}</div>` : empty('Analyze source to build a screen map.')}</section>
     <section class="card">${cardHeader('Documented answers', 'Questions LARA can answer from this application’s knowledge annotation.')}
     ${knowledge.answers?.length ? `<div class="faq-list">${knowledge.answers.map(item =>
-      `<details><summary>${esc(item.question)}${icon('chevron')}</summary><p>${esc(item.answer)}</p></details>`).join('')}</div>` : empty('No answers have been documented for this application.')}</section>
-    ${analysisRuns(runs)}`;
+      `<details><summary>${esc(item.question)}${icon('chevron')}</summary><p>${esc(item.answer)}</p></details>`).join('')}</div>` : empty('No answers have been documented for this application.')}</section>`;
 }
 
 export function workflowTable(workflows) {
