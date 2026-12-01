@@ -5,7 +5,8 @@ import { appUrl, applicationDirectory, applicationWorkspace, demoLauncher, butto
 const root = document.querySelector('#workspace');
 const dialog = document.querySelector('#dialog');
 const toast = document.querySelector('#toast');
-let applications = [];
+let applications;
+let applicationsError;
 let info;
 let cleanupChat;
 let cleanupPopup;
@@ -68,6 +69,11 @@ function paint(path, content) {
   }
 }
 
+function loadError(message, retry, back = '') {
+  return `${back}<section class="card inset"><h2>${message}</h2>
+    <div class="actions">${button('Try again', 'clock', 'outline', retry)}</div></section>`;
+}
+
 async function show() {
   const current = ++revision;
   const path = getRoute();
@@ -75,6 +81,12 @@ async function show() {
   info = null;
   if (path.view === 'overview') {
     paint(path, overview());
+    return;
+  }
+  if (!applications) {
+    paint(path, applicationsError
+      ? loadError('Could not load applications', 'data-retry-applications')
+      : '<p class="empty" role="status">Loading applications…</p>');
     return;
   }
   if (path.view === 'conversations') {
@@ -94,15 +106,15 @@ async function show() {
     paint(path, applicationDirectory(applications));
     return;
   }
-  const previous = root.querySelector('.app-heading');
-  if (!previous) paint(path, '<p class="empty" role="status">Loading application…</p>');
+  paint(path, '<p class="empty" role="status">Loading application…</p>');
   try {
     const result = await api(`/api/application?app=${encodeURIComponent(path.app)}`);
     if (current !== revision) return;
     info = result;
     paint(path, applicationWorkspace(result, path.tab));
-  } catch (error) {
-    if (current === revision) paint(path, `<a class="back-link" href="#applications">← All applications</a><p class="empty">${esc(error.message)}</p>`);
+  } catch {
+    if (current === revision) paint(path, loadError('Could not load application details', 'data-retry-details',
+      '<a class="back-link" href="#applications">← All applications</a>'));
   }
 }
 
@@ -159,9 +171,17 @@ function displayError(error) {
 }
 
 async function loadApps() {
-  applications = await api('/api/applications');
-  cleanupPopup?.();
-  cleanupPopup = mountChatPopup(applications, () => getRoute().app ?? chatContext);
+  applications = undefined;
+  applicationsError = false;
+  if (getRoute().view !== 'overview') show();
+  try {
+    applications = await api('/api/applications');
+    cleanupPopup?.();
+    cleanupPopup = mountChatPopup(applications, () => getRoute().app ?? chatContext);
+  } catch {
+    applicationsError = true;
+  }
+  if (getRoute().view !== 'overview') await show();
 }
 
 window.addEventListener('hashchange', () => {
@@ -173,6 +193,8 @@ root.addEventListener('input', event => { if (event.target.matches('#search, #st
 document.addEventListener('click', async event => {
   const control = event.target.closest('button');
   if (!control) return;
+  if ('retryApplications' in control.dataset) return loadApps();
+  if ('retryDetails' in control.dataset) return show();
   if ('close' in control.dataset) return dialog.close();
   if ('register' in control.dataset) return register(control);
   if (control.dataset.import && info) return importSource(info.app, control);
@@ -211,12 +233,9 @@ dialog.addEventListener('submit', async event => {
       dialog.close();
       showToast('Application registered.');
       await loadApps();
-      await show();
     }
   } catch (error) { displayError(error); } finally { submit.disabled = false; }
 });
 
-const initialRoute = getRoute();
-if (initialRoute.view === 'overview') show();
-else paint(initialRoute, '<p class="empty" role="status">Loading LARA…</p>');
-loadApps().then(() => { if (getRoute().view !== 'overview') show(); }).catch(error => showToast(error.message));
+if (getRoute().view === 'overview') show();
+loadApps();
