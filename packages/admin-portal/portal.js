@@ -14,6 +14,7 @@ let chatContext;
 let revision = 0;
 let toastTimer;
 let returnFocus;
+let focusSetupFor;
 
 const navLink = (title, symbol, href, selected) =>
   `<a class="nav-link" href="${href}" ${selected ? 'aria-current="page"' : ''}>${icon(symbol)}<span>${title}</span></a>`;
@@ -116,7 +117,12 @@ async function show() {
     const result = await api(`/api/application?app=${encodeURIComponent(path.app)}`);
     if (current !== revision) return;
     info = result;
+    applications = applications.map(app => app.id === result.app.id ? { ...app, ...result.app } : app);
     paint(path, applicationWorkspace(result, path.tab));
+    if (focusSetupFor === result.app.id && path.tab === 'details') {
+      focusSetupFor = undefined;
+      root.querySelector('.setup-next')?.focus();
+    }
   } catch {
     if (current === revision) paint(path, loadError('Could not load application details', 'data-retry-details',
       '<a class="back-link" href="#applications">← All applications</a>'));
@@ -152,8 +158,10 @@ async function loadAlerts() {
 const formError = '<p class="form-error" role="alert" hidden></p>';
 function register(source) {
   openDialog(`<h2 id="dialog-title">Register application</h2><p>Add a host to the workspace. You can import its source after registration.</p>
-    <form id="register-form"><label>Application name<input name="name" maxlength="80" required autofocus></label>
-      <label>Base URL<input name="url" type="url" placeholder="https://app.example.com" required></label>
+    <form id="register-form" novalidate><label>Application name<input name="name" maxlength="80" required autofocus aria-describedby="register-name-error"></label>
+      <p id="register-name-error" class="form-error" role="alert" hidden></p>
+      <label>Base URL<input name="url" type="url" placeholder="https://app.example.com" required aria-describedby="register-url-error"></label>
+      <p id="register-url-error" class="form-error" role="alert" hidden></p>
       ${formError}<div class="actions"><button class="btn primary">Register application</button>${button('Cancel', 'close', 'outline', 'data-close')}</div></form>`, source);
 }
 
@@ -188,7 +196,21 @@ function renderFiltered() {
 }
 
 function displayError(error) {
-  const region = dialog.open && dialog.querySelector('.form-error');
+  const form = dialog.open && dialog.querySelector('#register-form');
+  if (form && error.fields) {
+    let first;
+    for (const name of ['name', 'url']) {
+      if (!error.fields[name]) continue;
+      const input = form.elements[name];
+      const message = form.querySelector(`#register-${name}-error`);
+      message.textContent = error.fields[name];
+      message.hidden = false;
+      input.setAttribute('aria-invalid', 'true');
+      first ??= input;
+    }
+    if (first) { first.focus(); return; }
+  }
+  const region = dialog.open && dialog.querySelector('.form-error:not([id])');
   if (region) { region.hidden = false; region.textContent = error.message; }
   else showToast(error.message);
 }
@@ -211,7 +233,7 @@ window.addEventListener('hashchange', () => {
   window.scrollTo(0, 0);
   show();
 });
-window.addEventListener('pageshow', event => { if (event.persisted) show(); });
+window.addEventListener('pageshow', event => { if (event.persisted) loadApps(); });
 root.addEventListener('input', event => {
   if (event.target.matches('#search, #status')) renderFiltered();
   if (event.target.matches('#app-search, #app-status')) {
@@ -265,7 +287,8 @@ dialog.addEventListener('submit', async event => {
   const form = event.target;
   const submit = form.querySelector('button:not([type])');
   submit.disabled = true;
-  form.querySelector('.form-error').hidden = true;
+  for (const error of form.querySelectorAll('.form-error')) error.hidden = true;
+  for (const input of form.querySelectorAll('[aria-invalid]')) input.removeAttribute('aria-invalid');
   try {
     if (form.id === 'source-form') {
       const file = form.elements.source.files[0];
@@ -275,9 +298,11 @@ dialog.addEventListener('submit', async event => {
       showToast(`Analyzed ${result.routes} screens and ${result.workflows} workflows.`);
       await show();
     } else {
-      await api('/api/applications', Object.fromEntries(new FormData(form)));
+      const { id } = await api('/api/applications', Object.fromEntries(new FormData(form)));
       dialog.close();
       showToast('Application registered.');
+      focusSetupFor = id;
+      location.hash = appUrl(id);
       await loadApps();
     }
   } catch (error) { displayError(error); } finally { submit.disabled = false; }

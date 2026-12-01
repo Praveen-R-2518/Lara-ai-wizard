@@ -46,6 +46,16 @@ button:disabled { opacity:.58; cursor:not-allowed; }
 .dialog-sections { display:flex; flex-wrap:wrap; gap:6px; margin:12px 0; }
 .dialog-sections [aria-pressed="true"] { background:var(--light); color:var(--deep); border-color:#bbcafa; }
 .application-filter { padding-inline:0; }
+.setup-checklist header,.setup-checklist li > div:first-child { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+.setup-checklist ol { list-style:none; padding:0; margin:10px 0 0; display:grid; gap:6px; }
+.setup-checklist li { padding:8px 10px; border:1px solid var(--line); border-radius:8px; }
+.setup-checklist li span,.setup-checklist li p { color:var(--muted); font-size:12px; }
+.setup-checklist li p { margin-top:4px; overflow-wrap:anywhere; }
+.setup-checklist li .actions { margin-top:8px; }
+.setup-checklist li.setup-next { border-color:#8daaff; background:var(--light); }
+.setup-checklist li.setup-next span { color:var(--deep); font-weight:700; }
+.setup-status.live { color:#126341; background:#e7f7ef; }
+[aria-invalid="true"] { border-color:#b33b4a; }
 .crumb { display:flex; align-items:center; gap:9px; color:var(--muted); font-size:12px; }
 .crumb strong { color:var(--ink); }
 .crumb .icon { width:13px; height:13px; }

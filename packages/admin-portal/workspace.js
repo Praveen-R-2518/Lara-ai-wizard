@@ -10,6 +10,9 @@ export const button = (text, symbol, type = 'outline', attrs = '') =>
 export const link = (text, symbol, href, type = 'outline') =>
   `<a class="btn ${type}" href="${esc(href)}">${icon(symbol)}${text}</a>`;
 export const appUrl = (app, tab = 'details') => `#applications/${encodeURIComponent(app)}/${tab}`;
+const setupLabels = { 'needs-analysis': 'Needs analysis', 'needs-workflow': 'Needs published workflow', 'needs-sdk': 'Needs SDK check', live: 'Live' };
+const setupStatus = app => app.setup?.status ?? (app.analyzed ? 'needs-workflow' : 'needs-analysis');
+const setupBadge = app => `<span class="pill setup-status ${setupStatus(app)}">${setupLabels[setupStatus(app)]}</span>`;
 
 export const tabs = {
   details: ['Details', 'apps'],
@@ -35,18 +38,17 @@ function applicationCards(apps, action, emptyMessage = 'No applications are regi
 export function applicationDirectory(apps) {
   return `<div class="page-heading"><div><h1>Applications</h1><p>View the details, knowledge, and guidance for each registered application.</p></div>
     ${button('Register application', 'plus', 'primary', 'data-register')}</div>
-    <div class="filter application-filter"><input type="search" id="app-search" aria-label="Search applications" placeholder="Search applications…">
-      <select id="app-status" aria-label="Application status"><option value="">All statuses</option><option value="analyzed">Analyzed</option>
-      <option value="pending-analysis">Pending analysis</option></select></div>
+    <div class="filter application-filter"><input type="search" id="app-search" aria-label="Search applications by name or URL" placeholder="Search by name or URL…">
+      <select id="app-status" aria-label="Setup status"><option value="">All setup statuses</option>
+      ${Object.entries(setupLabels).map(([value, title]) => `<option value="${value}">${title}</option>`).join('')}</select></div>
     <div id="application-results">${directoryResults(apps)}</div>`;
 }
 
 export function directoryResults(apps, search = '', status = '') {
-  const analysisStatus = app => app.analyzed ? 'analyzed' : 'pending-analysis';
-  const matching = apps.filter(app => (!status || analysisStatus(app) === status)
+  const matching = apps.filter(app => (!status || setupStatus(app) === status)
     && [app.name, app.url].some(value => value.toLowerCase().includes(search)));
   return applicationCards(matching, app =>
-    link('View application', 'arrow', appUrl(app.id), 'flat') + pill(analysisStatus(app)),
+    link('View application', 'arrow', appUrl(app.id), 'flat') + setupBadge(app),
     apps.length ? 'No applications match your search and status filter.' : undefined);
 }
 
@@ -64,11 +66,33 @@ function details({ app, routes, knowledge, workflows, runs }) {
     ['workflow', workflows.filter(item => item.status === 'published').length, 'Published workflows'],
     ['chat', (knowledge.answers ?? []).length, 'Documented answers']
   ];
-  return `<div class="app-counts">${counts.map(([symbol, total, text]) => `<div class="card count"><span class="tile">${icon(symbol)}</span><div><strong>${total}</strong><p>${text}</p></div></div>`).join('')}</div>
+  return `${setupChecklist(app, last, workflows)}
+    <div class="app-counts">${counts.map(([symbol, total, text]) => `<div class="card count"><span class="tile">${icon(symbol)}</span><div><strong>${total}</strong><p>${text}</p></div></div>`).join('')}</div>
     <div class="detail-grid"><section class="card inset"><h2>Application profile</h2><p>${esc(knowledge.description || 'Import annotated source to add an application description and teach LARA about this app.')}</p>
       <dl><div><dt>Application ID</dt><dd><code>${esc(app.id)}</code></dd></div><div><dt>Host URL</dt><dd><a href="${esc(app.url)}">${esc(app.built_in ? location.origin + app.url : app.url)}</a></dd></div>
         <div><dt>Registered</dt><dd>${date(app.created)}</dd></div><div><dt>SDK</dt><dd>${app.built_in ? 'Embedded in host' : 'Available for integration'}</dd></div></dl></section>
     ${sourceOverview(app, last)}</div>`;
+}
+
+function setupChecklist(app, last, workflows) {
+  const setup = app.setup ?? { status: last ? (workflows.some(item => item.status === 'published') ? 'needs-sdk' : 'needs-workflow') : 'needs-analysis' };
+  const steps = [
+    ['registered', 'Register application', 'This application is registered.', ''],
+    ['needs-analysis', 'Analyze source', last ? `Analyzed ${date(last.analyzed)}` : 'Import or analyze source to build the knowledge base.', link('Source analysis', 'scan', appUrl(app.id, 'source'))],
+    ['needs-workflow', 'Publish a workflow', workflows.some(item => item.status === 'published') ? 'A published workflow is available.' : 'Approve and publish a workflow so users can start a guide.', link('View workflows', 'workflow', appUrl(app.id, 'workflows'))],
+    ['needs-sdk', 'Check the SDK', setup.sdk_checked ? `Last checked ${date(setup.sdk_checked)}` :
+      `Mount the LARA widget with application ID ${app.id}, then open the registered host and refresh the check.`,
+      link('Open host to check SDK', 'external', app.url) + button('Refresh SDK check', 'clock', 'outline', 'data-retry-details')]
+  ];
+  return `<section class="card inset setup-checklist"><header><h2>Application setup</h2>${setupBadge({ ...app, setup })}</header>
+    <ol>${steps.map(([key, title, description, action]) => {
+      const current = key === setup.status;
+      const complete = key === 'registered' || (key === 'needs-analysis' && last) ||
+        (key === 'needs-workflow' && workflows.some(item => item.status === 'published')) || (key === 'needs-sdk' && setup.sdk_checked);
+      return `<li ${current ? 'class="setup-next" tabindex="-1" aria-current="step"' : ''}>
+        <div><strong>${title}</strong><span>${current ? 'Next step' : complete ? 'Complete' : 'Pending'}</span></div>
+        <p>${esc(description)}</p>${current ? `<div class="actions">${action}</div>` : ''}</li>`;
+    }).join('')}</ol></section>`;
 }
 
 function sourceActions(app) {
