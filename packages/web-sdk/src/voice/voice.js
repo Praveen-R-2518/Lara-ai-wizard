@@ -1,5 +1,10 @@
 export function voiceAvailable() {
-  return Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+  return Boolean(window.SpeechRecognition || window.webkitSpeechRecognition || canRecord());
+}
+
+function canRecord() {
+  return Boolean(window.navigator?.mediaDevices?.getUserMedia && window.MediaRecorder &&
+    window.AudioContext && window.OfflineAudioContext);
 }
 
 const voiceErrors = {
@@ -32,10 +37,11 @@ async function prepareLocalSpeech(Recognition, lang, onStatus) {
   }
 }
 
-export async function captureSpeech({ onStatus = () => {} } = {}) {
+export async function captureSpeech({ onStatus = () => {}, stopSignal } = {}) {
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!Recognition) throw new Error('This browser does not support voice input. Use your device’s dictation or open the page in regular Chrome.');
   if (window.isSecureContext === false) throw new Error('Open this page over HTTPS or localhost to use the microphone.');
+  if (canRecord() && await supportsLocalTranscription()) return transcribeRecording(onStatus, stopSignal);
+  if (!Recognition) throw new Error('This browser does not support voice input. Use your device’s dictation or open the page in regular Chrome.');
   const pageLanguage = document.documentElement.lang;
   const lang = !pageLanguage || pageLanguage.toLowerCase() === 'en' ? 'en-US' : pageLanguage;
   const local = Recognition.available ? await prepareLocalSpeech(Recognition, lang, onStatus) : false;
@@ -45,6 +51,88 @@ export async function captureSpeech({ onStatus = () => {} } = {}) {
     if (!local || !['language-not-supported', 'service-not-allowed', 'network'].includes(error.code)) throw error;
     return recognize(Recognition, lang, false, onStatus);
   }
+}
+
+async function supportsLocalTranscription() {
+  try {
+    const response = await fetch('/api/voice/status', { signal: AbortSignal.timeout(3000) });
+    return response.ok && (await response.json()).local === true;
+  } catch {
+    return false;
+  }
+}
+
+async function transcribeRecording(onStatus, stopSignal) {
+  let stream;
+  try {
+    stream = await window.navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (error) {
+    throw voiceError(error.name === 'NotAllowedError' || error.name === 'SecurityError' ? 'not-allowed' : 'audio-capture');
+  }
+
+  let blob;
+  try {
+    blob = await recordAudio(stream, onStatus, stopSignal);
+  } finally {
+    for (const track of stream.getTracks()) track.stop();
+  }
+
+  onStatus('Transcribing locally…');
+  const audio = await toPcm(blob);
+  const response = await fetch('/api/voice/transcribe', {
+    method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: audio,
+    signal: AbortSignal.timeout(25_000)
+  }).catch(() => { throw new Error('Could not reach local transcription. Try the microphone again.'); });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error ?? 'Local transcription could not complete.');
+  return result.text;
+}
+
+function recordAudio(stream, onStatus, stopSignal) {
+  return new Promise((resolve, reject) => {
+    const recorder = new window.MediaRecorder(stream);
+    const chunks = [];
+    const stop = () => { if (recorder.state !== 'inactive') recorder.stop(); };
+    const timer = setTimeout(stop, 8_000);
+    const cleanup = () => {
+      clearTimeout(timer);
+      stopSignal?.removeEventListener('abort', stop);
+    };
+    recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+    recorder.onerror = () => { cleanup(); reject(new Error('Could not record microphone audio.')); };
+    recorder.onstop = () => {
+      cleanup();
+      if (chunks.length) resolve(new Blob(chunks, { type: recorder.mimeType }));
+      else reject(voiceError('no-speech'));
+    };
+    try { recorder.start(); }
+    catch (error) { cleanup(); reject(error); return; }
+    stopSignal?.addEventListener('abort', stop, { once: true });
+    if (stopSignal?.aborted) stop();
+    onStatus('Recording… Click the microphone again to stop.', true);
+  });
+}
+
+async function toPcm(blob) {
+  const context = new window.AudioContext();
+  let decoded;
+  try {
+    decoded = await context.decodeAudioData(await blob.arrayBuffer());
+  } finally {
+    await context.close();
+  }
+  const rate = 16000;
+  const offline = new window.OfflineAudioContext(1, Math.max(1, Math.ceil(decoded.duration * rate)), rate);
+  const source = offline.createBufferSource();
+  source.buffer = decoded;
+  source.connect(offline.destination);
+  source.start();
+  const samples = (await offline.startRendering()).getChannelData(0);
+  const pcm = new DataView(new ArrayBuffer(samples.length * 2));
+  for (let i = 0; i < samples.length; i += 1) {
+    pcm.setInt16(i * 2, Math.round(Math.max(-1, Math.min(1, samples[i])) * 32767), true);
+  }
+  return pcm.buffer;
 }
 
 function recognize(Recognition, lang, local, onStatus) {
