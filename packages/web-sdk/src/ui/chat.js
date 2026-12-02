@@ -260,6 +260,7 @@ export function mountChat(container, { apps, appId, compact = false, onApp, onWa
 
 export const wakeButtonMarkup = `<button type="button" class="lara-wake" aria-pressed="false">${icon('mic')}<span>Enable Hey LARA</span></button>`;
 export const wakeStatusMarkup = '<p class="lara-wake-status" role="status" hidden></p>';
+const wakePreference = 'lara:hey-lara-disabled';
 
 export function mountWakeButton(widget, onWake) {
   const button = widget.querySelector('.lara-wake');
@@ -276,12 +277,26 @@ export function mountWakeButton(widget, onWake) {
       showStatus(message);
     }
   });
-  button.addEventListener('click', () => {
+  function setWakeEnabled(enabled) {
     if (window.isSecureContext === false) return showStatus('Open this page over HTTPS or localhost to use Hey LARA.');
     if (!wake) return showStatus('Hey LARA is unavailable in this preview. Reload the updated LARA page.');
     if (!voice.voiceAvailable()) return showStatus('Open this page in Edge or Chrome and allow microphone access to use Hey LARA.');
-    wake.setEnabled(!wake.enabled);
+    wake.setEnabled(enabled);
+  }
+
+  button.addEventListener('click', () => {
+    const enabled = !wake?.enabled;
+    try {
+      if (enabled) localStorage.removeItem(wakePreference);
+      else localStorage.setItem(wakePreference, 'true');
+    } catch { /* The toggle still works if browser storage is unavailable. */ }
+    setWakeEnabled(enabled);
   });
+
+  let optedOut = false;
+  try { optedOut = localStorage.getItem(wakePreference) === 'true'; }
+  catch { /* Browser storage is optional. */ }
+  if (!optedOut) setWakeEnabled(true);
   return wake;
 }
 
