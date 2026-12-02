@@ -62,6 +62,7 @@ export async function captureSpeech({ onStatus = () => {}, onTranscript = () => 
 export function createWakeListener({ onWake, onState }) {
   let enabled = false;
   let paused = false;
+  let pageHidden = false;
   let current;
   let retry;
 
@@ -71,7 +72,7 @@ export function createWakeListener({ onWake, onState }) {
 
   function sync() {
     clearTimeout(retry);
-    if (!enabled || paused || document.hidden) {
+    if (!enabled || paused || pageHidden || document.hidden) {
       current?.abort();
       if (enabled) report(paused ? 'Hey LARA is paused while the widget is open.' : '');
       return;
@@ -107,18 +108,18 @@ export function createWakeListener({ onWake, onState }) {
       }
     } finally {
       current = undefined;
-      if (enabled && !paused && !document.hidden) retry = setTimeout(sync, 250);
+      if (enabled && !paused && !pageHidden && !document.hidden) retry = setTimeout(sync, 250);
     }
   }
 
-  function disable() {
-    enabled = false;
+  function onPageChange(event) {
+    pageHidden = event.type === 'pagehide';
     sync();
-    report('');
   }
 
   document.addEventListener('visibilitychange', sync);
-  window.addEventListener('pagehide', disable);
+  window.addEventListener('pagehide', onPageChange);
+  window.addEventListener('pageshow', onPageChange);
   return {
     get enabled() { return enabled; },
     setEnabled(value) {
@@ -131,9 +132,12 @@ export function createWakeListener({ onWake, onState }) {
       sync();
     },
     dispose() {
-      disable();
+      enabled = false;
+      sync();
+      report('');
       document.removeEventListener('visibilitychange', sync);
-      window.removeEventListener('pagehide', disable);
+      window.removeEventListener('pagehide', onPageChange);
+      window.removeEventListener('pageshow', onPageChange);
     }
   };
 }

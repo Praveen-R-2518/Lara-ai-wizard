@@ -88,3 +88,23 @@ test('stops wake listening when microphone permission is blocked', async t => {
   assert.equal(wake.enabled, false);
   assert.match(states.at(-1).message, /Allow microphone access/);
 });
+
+test('resumes wake listening when the browser restores a page', async t => {
+  const { sessions } = browser(t, { events: [] });
+  const wake = createWakeListener({ onWake: () => {}, onState: () => {} });
+  try {
+    wake.setEnabled(true);
+    assert.equal(sessions.length, 1);
+    window.dispatchEvent(new Event('pagehide'));
+    await delay(300);
+    assert.equal(sessions.length, 1);
+    window.dispatchEvent(new Event('pageshow'));
+    assert.equal(sessions.length, 2);
+    wake.setEnabled(false);
+    window.dispatchEvent(new Event('pagehide'));
+    window.dispatchEvent(new Event('pageshow'));
+    assert.equal(sessions.length, 2);
+  } finally {
+    wake.dispose();
+  }
+});
