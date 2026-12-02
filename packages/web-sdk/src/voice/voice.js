@@ -111,12 +111,14 @@ export function createWakeListener({ onWake, onState }) {
     }
   }
 
-  document.addEventListener('visibilitychange', sync);
-  window.addEventListener('pagehide', () => {
+  function disable() {
     enabled = false;
     sync();
     report('');
-  });
+  }
+
+  document.addEventListener('visibilitychange', sync);
+  window.addEventListener('pagehide', disable);
   return {
     get enabled() { return enabled; },
     setEnabled(value) {
@@ -127,6 +129,11 @@ export function createWakeListener({ onWake, onState }) {
     setPaused(value) {
       paused = value;
       sync();
+    },
+    dispose() {
+      disable();
+      document.removeEventListener('visibilitychange', sync);
+      window.removeEventListener('pagehide', disable);
     }
   };
 }
