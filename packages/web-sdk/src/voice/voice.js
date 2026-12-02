@@ -74,7 +74,7 @@ export function createWakeListener({ onWake, onState }) {
     clearTimeout(retry);
     if (!enabled || paused || pageHidden || document.hidden) {
       current?.abort();
-      if (enabled) report(paused ? 'Hey LARA is paused while the widget is open.' : '');
+      if (enabled) report('');
       return;
     }
     if (!current) void listen();
