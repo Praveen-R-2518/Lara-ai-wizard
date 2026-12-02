@@ -19,11 +19,13 @@ export function localVoiceEnabled() {
   return Boolean(model && existsSync(model));
 }
 
-export function openLiveVoice() {
+export function openLiveVoice(wake = false) {
   if (!localVoiceEnabled()) throw failure(503, 'Local transcription is unavailable.');
   if (live.size >= 4) throw failure(429, 'Live voice is busy. Try again in a moment.');
   const id = randomUUID();
-  const child = spawn(python, [script, model, '--stream'], {
+  const args = [script, model, '--stream'];
+  if (wake) args.push('--wake');
+  const child = spawn(python, args, {
     stdio: ['pipe', 'pipe', 'ignore'], timeout: 40_000, windowsHide: true
   });
   const output = createInterface({ input: child.stdout });

@@ -317,12 +317,12 @@ function sessionView(id, snapshot, status, index) {
 }
 
 async function api(request, response, path) {
+  const query = new URL(request.url, 'http://localhost').searchParams;
   if (request.method === 'GET' && path === '/api/voice/status') return send(response, 200, { local: localVoiceEnabled(), streaming: localVoiceEnabled() });
   if (request.method === 'POST' && path === '/api/voice/transcribe') return send(response, 200, await transcribe(request));
-  if (request.method === 'POST' && path === '/api/voice/live') return send(response, 201, openLiveVoice());
+  if (request.method === 'POST' && path === '/api/voice/live') return send(response, 201, openLiveVoice(query.get('mode') === 'wake'));
   const live = path.match(/^\/api\/voice\/live\/([a-f0-9-]{36})(\/finish)?$/);
   if (request.method === 'POST' && live) return send(response, 200, await streamLiveVoice(request, live[1], Boolean(live[2])));
-  const query = new URL(request.url, 'http://localhost').searchParams;
   if (request.method === 'GET' && path === '/api/applications') return send(response, 200, appList());
   if (request.method === 'GET' && path === '/api/application') return send(response, 200, appDetails(requireApp(query.get('app'))));
   if (request.method === 'GET' && path === '/api/chat') return send(response, 200, chatIndex(requireApp(query.get('app'))));
