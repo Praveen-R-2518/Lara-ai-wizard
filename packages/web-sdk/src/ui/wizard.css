@@ -7,11 +7,6 @@
 .lara [hidden] { display:none !important; }
 .lara-launcher { display:flex; align-items:center; gap:9px; border:0; border-radius:999px; color:white; background:#145cf1; font-weight:800; min-height:49px; padding:10px 16px; box-shadow:0 9px 30px #1249b653; }
 .lara-launcher:hover,.lara-send:hover { background:#104bc8; }
-.lara-launcher-row { display:flex; align-items:center; flex-wrap:wrap; justify-content:flex-end; gap:8px; }
-.lara-wake { display:flex; align-items:center; gap:5px; padding:8px 11px; border:1px solid #cbdcf7; border-radius:999px; background:white; color:#194bbe; }
-.lara-wake[aria-pressed="true"] { background:#eef4ff; border-color:#145cf1; }
-.lara-wake .icon { width:16px; height:16px; }
-.lara .lara-wake-status { padding:5px 9px; max-width:min(320px,calc(100vw - 30px)); border-radius:8px; background:#fff; color:#3e5479; font-size:12px; }
 .lara-panel { width:min(390px,calc(100vw - 24px)); overflow:hidden; border-radius:16px; border:1px solid #d4e3fa; box-shadow:0 16px 48px #102f6b36; background:#fff; }
 .lara-panel .lara-chat .chat-compact { height:min(350px,calc(100dvh - 205px)); }
 .lara-header { display:flex; align-items:center; gap:9px; background:#145cf1; color:white; padding:11px 12px; }
