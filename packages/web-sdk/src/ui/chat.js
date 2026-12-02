@@ -258,45 +258,22 @@ export function mountChat(container, { apps, appId, compact = false, onApp, onWa
   return () => { changes.removeEventListener('chat', listener); container.removeEventListener('click', handleClick); };
 }
 
-export const wakeButtonMarkup = `<button type="button" class="lara-wake" aria-pressed="false">${icon('mic')}<span>Enable Hey LARA</span></button>`;
 export const wakeStatusMarkup = '<p class="lara-wake-status" role="status" hidden></p>';
-const wakePreference = 'lara:hey-lara-disabled';
 
-export function mountWakeButton(widget, onWake) {
-  const button = widget.querySelector('.lara-wake');
+export function mountWakeListener(widget, onWake) {
   const status = widget.querySelector('.lara-wake-status');
   function showStatus(message) {
     status.textContent = message;
     status.hidden = !message;
   }
-  const wake = voice.createWakeListener?.({
+  if (window.isSecureContext === false) return showStatus('Open this page over HTTPS or localhost to use Hey LARA.');
+  if (!voice.createWakeListener) return showStatus('Hey LARA is unavailable in this preview. Reload the updated LARA page.');
+  if (!voice.voiceAvailable()) return showStatus('Open this page in Edge or Chrome and allow microphone access to use Hey LARA.');
+  const wake = voice.createWakeListener({
     onWake,
-    onState: ({ enabled, message }) => {
-      button.setAttribute('aria-pressed', String(enabled));
-      button.querySelector('span').textContent = enabled ? 'Disable Hey LARA' : 'Enable Hey LARA';
-      showStatus(message);
-    }
+    onState: ({ message }) => showStatus(message)
   });
-  function setWakeEnabled(enabled) {
-    if (window.isSecureContext === false) return showStatus('Open this page over HTTPS or localhost to use Hey LARA.');
-    if (!wake) return showStatus('Hey LARA is unavailable in this preview. Reload the updated LARA page.');
-    if (!voice.voiceAvailable()) return showStatus('Open this page in Edge or Chrome and allow microphone access to use Hey LARA.');
-    wake.setEnabled(enabled);
-  }
-
-  button.addEventListener('click', () => {
-    const enabled = !wake?.enabled;
-    try {
-      if (enabled) localStorage.removeItem(wakePreference);
-      else localStorage.setItem(wakePreference, 'true');
-    } catch { /* The toggle still works if browser storage is unavailable. */ }
-    setWakeEnabled(enabled);
-  });
-
-  let optedOut = false;
-  try { optedOut = localStorage.getItem(wakePreference) === 'true'; }
-  catch { /* Browser storage is optional. */ }
-  if (!optedOut) setWakeEnabled(true);
+  wake.setEnabled(true);
   return wake;
 }
 
@@ -307,13 +284,12 @@ export function mountChatPopup(apps, getApp) {
   widget.innerHTML = `<div class="lara-popup-panel" id="floating-lara-panel" hidden>
     <header><div>${icon('spark')} <strong>Ask LARA</strong></div><button type="button" aria-label="Minimize LARA">${icon('minus')}</button></header>
     <div class="lara-popup-chat"></div></div>
-    <div class="lara-launcher-row">${wakeButtonMarkup}
-      <button type="button" class="lara-chat-launcher" aria-expanded="false" aria-controls="floating-lara-panel">${icon('spark')} Ask LARA</button>
-    </div>${wakeStatusMarkup}`;
+    <button type="button" class="lara-chat-launcher" aria-expanded="false" aria-controls="floating-lara-panel">${icon('spark')} Ask LARA</button>
+    ${wakeStatusMarkup}`;
   document.body.append(widget);
   const panel = widget.querySelector('.lara-popup-panel');
   const launcher = widget.querySelector('.lara-chat-launcher');
-  const wake = mountWakeButton(widget, () => toggle(true));
+  const wake = mountWakeListener(widget, () => toggle(true));
   let cleanup;
   let lastContext;
   function toggle(open) {

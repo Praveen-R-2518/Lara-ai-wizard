@@ -1,6 +1,6 @@
 import { currentRoute, findTarget } from '../dom/context.js';
 import { icon } from './icons.js';
-import { api as request, mountChat, mountWakeButton, wakeButtonMarkup, wakeStatusMarkup } from './chat.js';
+import { api as request, mountChat, mountWakeListener, wakeStatusMarkup } from './chat.js';
 
 export function mountLara({ app, appName = 'Application', host, navigate }) {
   const widget = document.createElement('aside');
@@ -18,15 +18,12 @@ export function mountLara({ app, appName = 'Application', host, navigate }) {
       <div class="lara-chat" id="lara-ask"></div>
       <div class="lara-guide-list" id="lara-guides" hidden></div>
     </div>
-    <div class="lara-launcher-row">
-      ${wakeButtonMarkup}
-      <button type="button" class="lara-launcher" aria-expanded="false" aria-controls="lara-panel">${icon('spark')}<span>Ask LARA</span></button>
-    </div>
+    <button type="button" class="lara-launcher" aria-expanded="false" aria-controls="lara-panel">${icon('spark')}<span>Ask LARA</span></button>
     ${wakeStatusMarkup}`;
   document.body.append(widget);
   const panel = widget.querySelector('.lara-panel');
   const bubble = widget.querySelector('.lara-launcher');
-  const wake = mountWakeButton(widget, () => setOpen(true));
+  const wake = mountWakeListener(widget, () => setOpen(true));
   const message = widget.querySelector('.lara-message');
   const guidePanel = widget.querySelector('.lara-body');
   const chat = widget.querySelector('.lara-chat');
