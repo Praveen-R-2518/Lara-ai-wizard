@@ -10,8 +10,8 @@ export const button = (text, symbol, type = 'outline', attrs = '') =>
 export const link = (text, symbol, href, type = 'outline') =>
   `<a class="btn ${type}" href="${esc(href)}">${icon(symbol)}${text}</a>`;
 export const appUrl = (app, tab = 'details') => `#applications/${encodeURIComponent(app)}/${tab}`;
-const setupLabels = { 'needs-analysis': 'Needs analysis', 'needs-workflow': 'Needs published workflow', 'needs-sdk': 'Needs SDK check', live: 'Live' };
-const setupStatus = app => app.setup?.status ?? (app.analyzed ? 'needs-workflow' : 'needs-analysis');
+const setupLabels = { 'needs-sdk': 'Needs SDK check', 'needs-analysis': 'Needs analysis', 'needs-workflow': 'Needs published workflow', live: 'Live' };
+const setupStatus = app => app.setup?.status ?? 'needs-sdk';
 const setupBadge = app => `<span class="pill setup-status ${setupStatus(app)}">${setupLabels[setupStatus(app)]}</span>`;
 
 export const tabs = {
@@ -66,23 +66,22 @@ function details({ app, routes, knowledge, workflows, applied, runs }) {
     ['workflow', workflows.filter(item => item.status === 'published').length, 'Published workflows'],
     ['chat', (knowledge.answers ?? []).length, 'Documented answers']
   ];
-  return `${setupChecklist(app, last, workflows)}
+  return `${sdkInstructions(app)}${setupChecklist(app, last, workflows)}
     <div class="app-counts">${counts.map(([symbol, total, text]) => `<div class="card count"><span class="tile">${icon(symbol)}</span><div><strong>${total}</strong><p>${text}</p></div></div>`).join('')}</div>
     <div class="detail-grid"><section class="card inset"><h2>Application profile</h2><p>${esc(knowledge.description || 'Import annotated source to add an application description and teach LARA about this app.')}</p>
       <dl><div><dt>Application ID</dt><dd><code>${esc(app.id)}</code></dd></div><div><dt>Host URL</dt><dd><a href="${esc(app.url)}">${esc(app.built_in ? location.origin + app.url : app.url)}</a></dd></div>
-        <div><dt>Registered</dt><dd>${date(app.created)}</dd></div><div><dt>SDK</dt><dd>${app.built_in ? 'Embedded in host' : 'Available for integration'}</dd></div></dl></section>
+        <div><dt>Registered</dt><dd>${date(app.created)}</dd></div><div><dt>SDK</dt><dd>${app.setup?.sdk_checked ? 'Widget connected' : 'Waiting for connection'}</dd></div></dl></section>
     ${sourceOverview(app, last)}</div>`;
 }
 
 function setupChecklist(app, last, workflows) {
-  const setup = app.setup ?? { status: last ? (workflows.some(item => item.status === 'published') ? 'needs-sdk' : 'needs-workflow') : 'needs-analysis' };
+  const setup = app.setup ?? { status: 'needs-sdk' };
   const steps = [
     ['registered', 'Register application', 'This application is registered.', ''],
+    ['needs-sdk', 'Install and connect LARA', setup.sdk_checked ? `Last checked ${date(setup.sdk_checked)}` :
+      'Use the SDK instructions above, then open the website to connect the widget.', ''],
     ['needs-analysis', 'Analyze source', last ? `Analyzed ${date(last.analyzed)}` : 'Import or analyze source to build the knowledge base.', link('Source analysis', 'scan', appUrl(app.id, 'source'))],
-    ['needs-workflow', 'Publish a workflow', workflows.some(item => item.status === 'published') ? 'A published workflow is available.' : 'Approve and publish a workflow so users can start a guide.', link('View workflows', 'workflow', appUrl(app.id, 'workflows'))],
-    ['needs-sdk', 'Check the SDK', setup.sdk_checked ? `Last checked ${date(setup.sdk_checked)}` :
-      `Mount the LARA widget with application ID ${app.id}, then open the registered host and refresh the check.`,
-      link('Open host to check SDK', 'external', app.url) + button('Refresh SDK check', 'clock', 'outline', 'data-retry-details')]
+    ['needs-workflow', 'Publish a workflow', workflows.some(item => item.status === 'published') ? 'A published workflow is available.' : 'Approve and publish a workflow so users can start a guide.', link('View workflows', 'workflow', appUrl(app.id, 'workflows'))]
   ];
   return `<section class="card inset setup-checklist"><header><h2>Application setup</h2>${setupBadge({ ...app, setup })}</header>
     <ol>${steps.map(([key, title, description, action]) => {
@@ -91,7 +90,7 @@ function setupChecklist(app, last, workflows) {
         (key === 'needs-workflow' && workflows.some(item => item.status === 'published')) || (key === 'needs-sdk' && setup.sdk_checked);
       return `<li ${current ? 'class="setup-next" tabindex="-1" aria-current="step"' : ''}>
         <div><strong>${title}</strong><span>${current ? 'Next step' : complete ? 'Complete' : 'Pending'}</span></div>
-        <p>${esc(description)}</p>${current ? `<div class="actions">${action}</div>` : ''}</li>`;
+        <p>${esc(description)}</p>${current && action ? `<div class="actions">${action}</div>` : ''}</li>`;
     }).join('')}</ol></section>`;
 }
 
@@ -118,36 +117,45 @@ function changeList(changes) {
 }
 
 function sdkInstructions(app) {
+  const scriptString = value => JSON.stringify(value).replaceAll('<', '\\u003c');
   const example = `<link rel="stylesheet" href="/sdk/ui/chat.css">
 <link rel="stylesheet" href="/sdk/ui/wizard.css">
 <script type="module">
   import { mountLara } from '/sdk/ui/wizard.js';
   mountLara({
-    app: ${JSON.stringify(app.id)},
-    appName: ${JSON.stringify(app.name)},
-    host: document.querySelector('#app')
+    app: ${scriptString(app.id)},
+    appName: ${scriptString(app.name)},
+    host: document.querySelector('#app') ?? document.body
   });
 </script>`;
-  return `<section class="card inset"><h2>SDK install and connection</h2>
-    <details class="source-install"><summary>SDK install instructions</summary>
-      <ol><li>Serve the SDK assets at <code>/sdk/</code> and proxy <code>/api/</code> to LARA from the registered host. Preserve the browser's Origin header.</li>
-      <li>Add this snippet after the host content and replace <code>#app</code> with the host container. Keep the registered application ID.</li>
-      <li>For client-side navigation, provide a navigation callback and dispatch <code>lara:route</code> after rendering the new screen.</li></ol>
-      <pre><code>${esc(example)}</code></pre></details>
-    <p role="status">${app.setup?.sdk_checked ? `Connection confirmed ${date(app.setup.sdk_checked)}.` : 'Waiting for the widget to start on the registered host.'}</p>
-    <div class="actions source-actions"><a class="btn outline" href="${esc(app.url)}" target="_blank" rel="noopener">Open registered host</a>
-      ${button('Refresh connection check', 'clock', 'outline', 'data-retry-details')}</div></section>`;
+  const checked = app.setup?.sdk_checked;
+  return `<section class="card inset sdk-install" aria-labelledby="sdk-install-title" tabindex="-1">
+    <div class="sdk-install-header"><h2 id="sdk-install-title">Install LARA</h2>
+      <span class="pill ${checked ? 'verified' : ''}">${checked ? 'Widget connected' : 'Awaiting connection'}</span></div>
+    ${app.built_in ? '<p>The demo host already includes the LARA widget.</p>' :
+      '<p>Show the Ask LARA widget on your website. You can add site-specific answers and walkthroughs later.</p>'}
+    <details class="source-install" ${checked || app.built_in ? '' : 'open'}><summary>SDK install instructions</summary>
+      <ol><li>On your website’s server, forward <code>/sdk/</code> and <code>/api/</code> to <code>${esc(location.origin)}</code>. Keep the incoming <code>Origin</code> header.</li>
+      <li>Copy the snippet into your site’s shared layout before <code>&lt;/body&gt;</code>. It uses <code>#app</code> if present and falls back to <code>document.body</code>. Keep the generated application ID.</li>
+      <li>Open the registered website and look for <strong>Ask LARA</strong>. Then refresh the connection check here.</li></ol>
+      <div class="actions">${button('Copy SDK snippet', 'layers', 'primary', 'data-copy-sdk')}<span role="status" data-sdk-copy-status></span></div>
+      <textarea class="sdk-snippet" rows="11" readonly aria-label="SDK install snippet">${esc(example)}</textarea>
+    </details>
+    <p role="status" data-sdk-status>${checked ? `Last check-in ${date(checked)}.` : 'Waiting for a check-in from the widget on the registered website.'}</p>
+    <div class="actions source-actions"><a class="btn outline" href="${esc(app.url)}" target="_blank" rel="noopener">${icon('external')}Open registered website</a>
+      ${button('Refresh connection check', 'clock', 'outline', 'data-check-sdk')}</div></section>`;
 }
 
 function source({ app, runs }) {
   const staged = runs.find(run => run.state === 'staged');
   return `<section class="card inset"><h2>Source options</h2><p>Upload annotated HTML to stage a revision for review.</p>
     <div class="actions source-actions">${button('Upload annotated HTML', 'scan', 'primary', `data-import="${esc(app.id)}"`)}
-      ${app.built_in ? button('Analyze bundled HTML', 'book', 'outline', `data-analyze="${esc(app.id)}"`) : ''}</div></section>
+      ${app.built_in ? button('Analyze bundled HTML', 'book', 'outline', `data-analyze="${esc(app.id)}"`) : ''}
+      ${link('SDK install instructions', 'apps', appUrl(app.id), 'flat')}</div></section>
     ${staged ? `<section class="card inset staged-source"><h2>Staged revision #${staged.id}</h2>
       <p>Review changes against the previous source revision before applying.</p><div class="source-diff">${changeList(staged.changes)}</div>
       ${button('Apply revision', 'check', 'primary', `data-apply-source="${staged.id}"`)}</section>` : ''}
-    ${analysisRuns(runs)}${sdkInstructions(app)}`;
+    ${analysisRuns(runs)}`;
 }
 
 function analysisRuns(runs) {

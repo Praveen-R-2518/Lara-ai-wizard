@@ -50,7 +50,12 @@ test('source review, app-scoped retrieval and validated session progression', { 
   const duplicate = await api('/api/applications', { name: ' sample HOST ', url: 'https://EXAMPLE.test/app#home' }, 409);
   assert.deepEqual(Object.keys(duplicate.fields), ['name', 'url']);
   const setup = async () => (await api(`/api/application?app=${customApp.id}`)).app.setup;
-  assert.equal((await setup()).status, 'needs-analysis');
+  assert.deepEqual(await setup(), { status: 'needs-sdk', sdk_checked: null });
+  await api('/api/sdk/check', { app: customApp.id, page: 'https://example.test/application' }, 409, { Origin: 'https://example.test' });
+  await api('/api/sdk/check', { app: customApp.id, page: 'https://example.test/app/' }, 409, { Origin: 'https://different.test' });
+  assert.equal((await setup()).status, 'needs-sdk');
+  const { checked } = await api('/api/sdk/check', { app: customApp.id, page: 'https://example.test/app/screen' }, 200, { Origin: 'https://example.test' });
+  assert.deepEqual(await setup(), { status: 'needs-analysis', sdk_checked: checked });
   const definition = { id: 'send-message', title: 'Send message', aliases: [], seed: 'published',
     steps: [{ route: 'home', target: 'send', action: 'success', instruction: 'Send the message.' }] };
   const source = (workflows, targets) => `<section data-route="home">${targets}</section>
@@ -70,11 +75,6 @@ test('source review, app-scoped retrieval and validated session progression', { 
   await api('/api/workflows/status', { id: customId, status: 'approved' });
   await api('/api/workflows/status', { id: customId, status: 'published' });
   assert.deepEqual(await api(`/api/guides?app=${customApp.id}`), ['Send message']);
-  assert.equal((await setup()).status, 'needs-sdk');
-  await api('/api/sdk/check', { app: customApp.id, page: 'https://example.test/application' }, 409, { Origin: 'https://example.test' });
-  await api('/api/sdk/check', { app: customApp.id, page: 'https://example.test/app/' }, 409, { Origin: 'https://different.test' });
-  assert.equal((await setup()).status, 'needs-sdk');
-  const { checked } = await api('/api/sdk/check', { app: customApp.id, page: 'https://example.test/app/screen' }, 200, { Origin: 'https://example.test' });
   assert.deepEqual(await setup(), { status: 'live', sdk_checked: checked });
   assert.deepEqual((await api('/api/applications')).find(item => item.id === customApp.id).setup, { status: 'live', sdk_checked: checked });
   const staged = await api('/api/analyze', { id: customApp.id, source: source([{ ...definition, id: 'other-message' }],

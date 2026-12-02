@@ -47,8 +47,11 @@ button:disabled { opacity:.58; cursor:not-allowed; }
 .dialog-sections [aria-pressed="true"] { background:var(--light); color:var(--deep); border-color:#bbcafa; }
 .application-filter { padding-inline:0; }
 .source-actions,.source-install,.source-diff { margin-top:12px; }
-.source-install pre { background:var(--light); border-radius:8px; padding:12px; overflow:auto; }
-.source-install pre code { padding:0; background:transparent; }
+.sdk-install-header { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; }
+.sdk-install:focus-visible { outline:2px solid var(--blue); outline-offset:3px; }
+.source-install ol { padding-inline-start:20px; color:var(--muted); line-height:1.65; }
+.source-install li + li { margin-top:5px; }
+.sdk-snippet { display:block; width:100%; resize:vertical; font-family:Consolas,monospace; line-height:1.55; background:var(--light); color:var(--ink); border:1px solid var(--line); border-radius:8px; padding:12px; margin:10px 0; }
 .source-diff { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr)); gap:8px; margin-bottom:12px; }
 .source-diff section { padding:8px 10px; border:1px solid var(--line); border-radius:8px; min-width:0; }
 .source-diff h3,.source-history h3 { font-size:13px; }

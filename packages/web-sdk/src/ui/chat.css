@@ -81,6 +81,7 @@
 .lara-chat-launcher { display:flex; align-items:center; gap:8px; background:#2158ee; color:white; border:0; border-radius:999px; padding:12px 16px; font-weight:700 !important; box-shadow:0 9px 24px #2158ee63; }
 .lara-chat-launcher:hover { background:#1744cb; }
 .lara .lara-wake-status,.lara-chat-popup .lara-wake-status { margin:0; padding:5px 9px; max-width:min(320px,calc(100vw - 30px)); border-radius:8px; background:#fff; color:#3e5479; font-size:12px; }
+.lara-panel:not([hidden]) ~ .lara-wake-status,.lara-popup-panel:not([hidden]) ~ .lara-wake-status { display:none; }
 .lara-popup-panel { width:min(390px,calc(100vw - 28px)); border:1px solid #dce7f9; border-radius:14px; overflow:hidden; background:#fff; box-shadow:0 14px 40px #10265546; }
 .lara-popup-panel > header { background:#2158ee; color:white; display:flex; align-items:center; justify-content:space-between; padding:7px 10px; }
 .lara-popup-panel > header div { display:flex; align-items:center; gap:7px; }

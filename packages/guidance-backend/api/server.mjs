@@ -168,9 +168,9 @@ const applicationQuery = `SELECT a.id, a.name, a.base_url AS url, a.source IS NO
 
 function setupView({ sdk_checked, published, ...app }) {
   let status = 'live';
-  if (!app.analyzed) status = 'needs-analysis';
+  if (!sdk_checked) status = 'needs-sdk';
+  else if (!app.analyzed) status = 'needs-analysis';
   else if (!published) status = 'needs-workflow';
-  else if (!sdk_checked) status = 'needs-sdk';
   return { ...app, setup: { status, sdk_checked } };
 }
 
