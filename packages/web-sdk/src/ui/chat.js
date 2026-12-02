@@ -113,10 +113,11 @@ export function mountChat(container, { apps, appId, compact = false, onApp, onWa
     if (expand) expand.href = threadUrl();
     newChat.disabled = data.busy;
     form.querySelector('.chat-send').disabled = data.busy || listening;
+    input.readOnly = listening;
     mic.disabled = listening ? !recording : data.busy;
-    mic.setAttribute('aria-label', recording ? 'Stop recording' : 'Speak a message');
+    mic.setAttribute('aria-label', recording ? 'Stop listening' : 'Speak a message');
     mic.setAttribute('aria-pressed', String(recording));
-    mic.title = recording ? 'Stop recording' : 'Speak a message';
+    mic.title = recording ? 'Stop listening' : 'Speak a message';
     status.textContent = voiceStatus || data.error || (sending && data.busy ? 'LARA is finding an answer…' : '');
     history.innerHTML = data.threads.length ? data.threads.map(thread =>
       `<button type="button" class="chat-thread" data-thread="${escapeHtml(thread.id)}" aria-pressed="${thread.id === data.thread}" ${data.busy ? 'disabled' : ''}>
@@ -187,19 +188,24 @@ export function mountChat(container, { apps, appId, compact = false, onApp, onWa
     const data = model(app);
     const thread = data.thread;
     const sameDraft = () => app === selected && data.thread === thread && input.isConnected;
+    const draft = input.value.trimEnd();
+    const updateDraft = text => {
+      if (sameDraft()) input.value = [draft, text].filter(Boolean).join(' ').slice(0, input.maxLength);
+    };
     data.error = '';
     voiceStatus = 'Starting microphone…';
     render();
     try {
       const speech = await captureSpeech({
         stopSignal: stopRecording.signal,
+        onTranscript: updateDraft,
         onStatus: (message, canStop = false) => {
           recording = canStop;
           if (sameDraft()) { voiceStatus = message; render(); }
           else if (canStop) stopRecording.abort();
         }
       });
-      if (sameDraft()) input.value = [input.value.trimEnd(), speech].filter(Boolean).join(' ').slice(0, input.maxLength);
+      updateDraft(speech);
     } catch (error) {
       if (sameDraft()) data.error = error.message;
     } finally {

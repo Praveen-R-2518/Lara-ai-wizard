@@ -1,5 +1,5 @@
 import { currentRoute, findTarget } from '../dom/context.js';
-import { speak } from '../voice/voice.js';
+import * as voice from '../voice/voice.js';
 import { icon } from './icons.js';
 import { api as request, mountChat } from './chat.js';
 
@@ -19,10 +19,27 @@ export function mountLara({ app, appName = 'Application', host, navigate }) {
       <div class="lara-chat" id="lara-ask"></div>
       <div class="lara-guide-list" id="lara-guides" hidden></div>
     </div>
-    <button type="button" class="lara-launcher" aria-expanded="false" aria-controls="lara-panel">${icon('spark')}<span>Ask LARA</span></button>`;
+    <div class="lara-launcher-row">
+      <button type="button" class="lara-wake" aria-pressed="false" hidden>${icon('mic')}<span>Enable Hey LARA</span></button>
+      <button type="button" class="lara-launcher" aria-expanded="false" aria-controls="lara-panel">${icon('spark')}<span>Ask LARA</span></button>
+    </div>
+    <p class="lara-wake-status" role="status" hidden></p>`;
   document.body.append(widget);
   const panel = widget.querySelector('.lara-panel');
   const bubble = widget.querySelector('.lara-launcher');
+  const wakeButton = widget.querySelector('.lara-wake');
+  const wakeStatus = widget.querySelector('.lara-wake-status');
+  const wake = voice.createWakeListener?.({
+    onWake: () => setOpen(true),
+    onState: ({ enabled, message }) => {
+      wakeButton.setAttribute('aria-pressed', String(enabled));
+      wakeButton.querySelector('span').textContent = enabled ? 'Disable Hey LARA' : 'Enable Hey LARA';
+      wakeStatus.textContent = message;
+      wakeStatus.hidden = !message;
+    }
+  });
+  wakeButton.hidden = !wake || !voice.voiceAvailable();
+  wakeButton.addEventListener('click', () => wake?.setEnabled(!wake.enabled));
   const message = widget.querySelector('.lara-message');
   const guidePanel = widget.querySelector('.lara-body');
   const chat = widget.querySelector('.lara-chat');
@@ -82,7 +99,7 @@ export function mountLara({ app, appName = 'Application', host, navigate }) {
       if (session.status === 'active' && !target && currentRoute(host) !== session.step.route && navigate) {
         addButton(controls, 'Open expected screen', () => navigate(session.step.route));
       }
-      if (window.speechSynthesis && session.status === 'active') addButton(controls, 'Read step', () => speak(session.step.instruction), 'sound');
+      if (window.speechSynthesis && session.status === 'active') addButton(controls, 'Read step', () => voice.speak(session.step.instruction), 'sound');
       addButton(controls, session.status === 'paused' ? 'Resume' : 'Pause', () => event({ action: session.status === 'paused' ? 'resume' : 'pause' }));
       addButton(controls, 'End guide', () => event({ action: 'cancel' }));
       return;
@@ -140,6 +157,7 @@ export function mountLara({ app, appName = 'Application', host, navigate }) {
 
   function setOpen(open) {
     panel.hidden = !open;
+    wake?.setPaused(open);
     bubble.setAttribute('aria-expanded', String(open));
     render();
     if (open) {
