@@ -11,10 +11,29 @@ export function openStore(file) {
     CREATE TABLE IF NOT EXISTS applications(
       id TEXT PRIMARY KEY, name TEXT NOT NULL, base_url TEXT NOT NULL, source TEXT, created TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS sdk_checks(
+      app_id TEXT PRIMARY KEY REFERENCES applications(id), checked TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS workflows(
       id TEXT PRIMARY KEY, app_id TEXT NOT NULL REFERENCES applications(id), title TEXT NOT NULL,
       status TEXT NOT NULL, version INTEGER NOT NULL, definition TEXT NOT NULL, updated TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS workflow_versions(
+      workflow_id TEXT NOT NULL REFERENCES workflows(id), version INTEGER NOT NULL,
+      title TEXT NOT NULL, definition TEXT NOT NULL, recorded TEXT NOT NULL,
+      PRIMARY KEY(workflow_id, version)
+    );
+    CREATE TRIGGER IF NOT EXISTS workflow_version_insert AFTER INSERT ON workflows
+    BEGIN
+      INSERT INTO workflow_versions VALUES (NEW.id, NEW.version, NEW.title, NEW.definition, NEW.updated);
+    END;
+    CREATE TRIGGER IF NOT EXISTS workflow_version_update AFTER UPDATE OF version ON workflows
+    WHEN OLD.version <> NEW.version
+    BEGIN
+      INSERT INTO workflow_versions VALUES (NEW.id, NEW.version, NEW.title, NEW.definition, NEW.updated);
+    END;
+    INSERT OR IGNORE INTO workflow_versions
+      SELECT id, version, title, definition, updated FROM workflows;
     CREATE TABLE IF NOT EXISTS analysis_runs(
       id INTEGER PRIMARY KEY, app_id TEXT NOT NULL REFERENCES applications(id), source_hash TEXT NOT NULL,
       route_map TEXT NOT NULL, workflow_count INTEGER NOT NULL, analyzed TEXT NOT NULL
@@ -43,6 +62,9 @@ export function openStore(file) {
   `);
   for (const [table, column, type] of [
     ['analysis_runs', 'knowledge', "TEXT NOT NULL DEFAULT '{}'"],
+    ['analysis_runs', 'state', "TEXT NOT NULL DEFAULT 'applied'"],
+    ['analysis_runs', 'changes', "TEXT NOT NULL DEFAULT '[]'"],
+    ['analysis_runs', 'staged_workflows', "TEXT NOT NULL DEFAULT '[]'"],
     ['activity', 'app_id', 'TEXT REFERENCES applications(id)']
   ]) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some(field => field.name === column)) {

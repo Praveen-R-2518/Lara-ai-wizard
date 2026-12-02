@@ -3,12 +3,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { extractApplication } from '../../code-analyzer/parser/source-map.mjs';
+import { diffSourceRoutes, extractApplication } from '../../code-analyzer/parser/source-map.mjs';
 import { verifyWorkflow } from '../../code-analyzer/verifier/verify.mjs';
 import { matchWorkflow } from '../agent/nlu/match.mjs';
 import { answerQuestion } from '../agent/nlu/answer.mjs';
 import { applyEvent } from '../agent/engine/session.mjs';
 import { openStore } from '../db/store.mjs';
+import { localVoiceEnabled, openLiveVoice, streamLiveVoice, transcribe } from './transcribe.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const db = openStore(process.env.LARA_DB ?? resolve(root, 'tmp/lara.sqlite'));
@@ -21,7 +22,7 @@ const log = (app, title, detail, icon) => db.prepare('INSERT INTO activity(app_i
 const hash = source => createHash('sha256').update(source).digest('hex');
 
 class RequestError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, fields) { super(message); this.status = status; this.fields = fields; }
 }
 
 function transaction(operation) {
@@ -39,30 +40,60 @@ function transaction(operation) {
 function analyze(app, markup, initial = false) {
   let source;
   try {
-    source = extractApplication(markup);
+    source = extractApplication(markup, { rejectDuplicateTargets: true });
   } catch (error) {
     throw new RequestError(422, error.message);
   }
+  const now = time();
+  const previous = latestRevision(app.id);
+  const changes = diffSourceRoutes(previous ? JSON.parse(previous.route_map) : [], source.routes);
+  const workflows = source.workflows.map(definition => ({ ...definition, verification: verifyWorkflow(definition, source.routes) }));
+  db.prepare("UPDATE analysis_runs SET state='superseded' WHERE app_id=? AND state='staged'").run(app.id);
+  const revision = db.prepare(`INSERT INTO analysis_runs(app_id, source_hash, route_map, workflow_count, analyzed, knowledge, state, changes, staged_workflows)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(app.id, hash(markup), JSON.stringify(source.routes), workflows.length, now,
+    JSON.stringify(source.knowledge), initial ? 'applied' : 'staged', JSON.stringify(changes), JSON.stringify(workflows));
+  if (initial) applyWorkflows(app.id, workflows, true);
+  log(app.id, initial ? 'Application connected' : 'Source revision staged',
+    initial ? app.name : `Revision ${revision.lastInsertRowid}`, initial ? 'apps' : 'scan');
+  return { revision: revision.lastInsertRowid, routes: source.routes.length, workflows: workflows.length, changes };
+}
+
+function applyWorkflows(appId, workflows, initial = false) {
   const seen = new Set();
   const now = time();
   const update = db.prepare("INSERT INTO workflows VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET title=excluded.title, status=excluded.status, version=workflows.version+1, definition=excluded.definition, updated=excluded.updated WHERE workflows.definition<>excluded.definition OR workflows.status='archived'");
-  for (const definition of source.workflows) {
-    const verification = verifyWorkflow(definition, source.routes);
-    const status = initial && definition.seed === 'published' && verification.valid ? 'published' : 'under-review';
-    const id = `${app.id}:${definition.id}`;
+  for (const definition of workflows) {
+    const status = initial && definition.seed === 'published' && definition.verification.valid ? 'published' : 'under-review';
+    const id = `${appId}:${definition.id}`;
     seen.add(id);
-    update.run(id, app.id, definition.title, status, 1, JSON.stringify({ ...definition, verification }), now);
+    update.run(id, appId, definition.title, status, 1, JSON.stringify(definition), now);
   }
-  const existing = db.prepare("SELECT id FROM workflows WHERE app_id=? AND status<>'archived'").all(app.id);
+  const existing = db.prepare("SELECT id FROM workflows WHERE app_id=? AND status<>'archived'").all(appId);
   const archive = db.prepare("UPDATE workflows SET status='archived', updated=? WHERE id=?");
   for (const { id } of existing) {
     if (!seen.has(id)) archive.run(now, id);
   }
-  db.prepare('INSERT INTO analysis_runs(app_id, source_hash, route_map, workflow_count, analyzed, knowledge) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(app.id, hash(markup), JSON.stringify(source.routes), source.workflows.length, now, JSON.stringify(source.knowledge));
-  log(app.id, initial ? 'Application connected' : 'Source analysis completed',
-    initial ? app.name : `${source.routes.length} screens · ${source.workflows.length} workflows`, initial ? 'apps' : 'scan');
-  return { routes: source.routes.length, workflows: source.workflows.length };
+}
+
+function applyRevision(appId, revisionId) {
+  requireApp(appId);
+  const run = latestRevision(appId);
+  if (!run || run.state !== 'staged' || run.id !== revisionId) throw new RequestError(409, 'This revision is no longer staged. Refresh Source analysis to inspect the latest revision.');
+  const previous = latestRun(appId);
+  const changes = diffSourceRoutes(previous ? JSON.parse(previous.route_map) : [], JSON.parse(run.route_map));
+  const workflows = JSON.parse(run.staged_workflows);
+  applyWorkflows(appId, workflows);
+  const review = db.prepare("UPDATE workflows SET status='under-review', updated=? WHERE id=? AND status IN ('approved','published')");
+  const affected = new Set(changes.filter(item => item.change !== 'added')
+    .map(item => item.target ? `${item.route}/${item.target}` : item.route));
+  for (const workflow of workflows) {
+    if (workflow.steps.some(step => affected.has(step.route) || affected.has(`${step.route}/${step.target}`))) {
+      review.run(time(), `${appId}:${workflow.id}`);
+    }
+  }
+  db.prepare("UPDATE analysis_runs SET state='applied' WHERE id=?").run(run.id);
+  log(appId, 'Source revision applied', `Revision ${run.id}`, 'scan');
+  return { revision: run.id };
 }
 
 for (const app of builtins) {
@@ -71,7 +102,7 @@ for (const app of builtins) {
     const exists = db.prepare('SELECT id FROM applications WHERE id = ?').get(app.id);
     if (!exists) db.prepare('INSERT INTO applications VALUES (?, ?, ?, ?, ?)').run(app.id, app.name, app.route, app.source, time());
     if (app.id === 'demo-shop') db.prepare("UPDATE applications SET name=? WHERE id=? AND name='Demo Shop'").run(app.name, app.id);
-    const last = latestRun(app.id);
+    const last = latestRevision(app.id);
     if (!last || last.source_hash !== hash(markup)) analyze(app, markup, !exists);
   });
 }
@@ -92,7 +123,8 @@ const files = new Map(Object.entries({
   '/sdk/ui/wizard.js': 'packages/web-sdk/src/ui/wizard.js',
   '/sdk/ui/wizard.css': 'packages/web-sdk/src/ui/wizard.css',
   '/sdk/dom/context.js': 'packages/web-sdk/src/dom/context.js',
-  '/sdk/voice/voice.js': 'packages/web-sdk/src/voice/voice.js'
+  '/sdk/voice/voice.js': 'packages/web-sdk/src/voice/voice.js',
+  '/sdk/voice/live-audio.js': 'packages/web-sdk/src/voice/live-audio.js'
 }));
 const contentTypes = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png'
@@ -129,18 +161,82 @@ function dashboard() {
   return { applications, workflows, sessions, stats, activity };
 }
 
+const applicationQuery = `SELECT a.id, a.name, a.base_url AS url, a.source IS NOT NULL AS built_in, a.created, c.checked AS sdk_checked,
+  (SELECT MAX(analyzed) FROM analysis_runs WHERE app_id=a.id AND state='applied') AS analyzed,
+  EXISTS(SELECT 1 FROM workflows WHERE app_id=a.id AND status='published') AS published
+  FROM applications a LEFT JOIN sdk_checks c ON c.app_id=a.id`;
+
+function setupView({ sdk_checked, published, ...app }) {
+  let status = 'live';
+  if (!app.analyzed) status = 'needs-analysis';
+  else if (!published) status = 'needs-workflow';
+  else if (!sdk_checked) status = 'needs-sdk';
+  return { ...app, setup: { status, sdk_checked } };
+}
+
 function appList() {
-  return db.prepare('SELECT id, name, base_url AS url, source IS NOT NULL AS built_in, created, (SELECT MAX(analyzed) FROM analysis_runs WHERE app_id=applications.id) AS analyzed FROM applications ORDER BY created, id').all();
+  return db.prepare(`${applicationQuery} ORDER BY a.created, a.id`).all().map(setupView);
 }
 
 function latestRun(appId) {
+  return db.prepare("SELECT * FROM analysis_runs WHERE app_id=? AND state='applied' ORDER BY id DESC LIMIT 1").get(appId);
+}
+
+function latestRevision(appId) {
   return db.prepare('SELECT * FROM analysis_runs WHERE app_id=? ORDER BY id DESC LIMIT 1').get(appId);
 }
 
 function requireApp(id) {
-  const app = db.prepare('SELECT id, name, base_url AS url, source IS NOT NULL AS built_in, created FROM applications WHERE id=?').get(String(id ?? ''));
+  const app = db.prepare(`${applicationQuery} WHERE a.id=?`).get(String(id ?? ''));
   if (!app) throw new RequestError(404, 'Application not found.');
-  return app;
+  return setupView(app);
+}
+
+function httpUrl(value) {
+  if (typeof value !== 'string') return null;
+  try {
+    const url = new URL(value.trim());
+    if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) return url;
+  } catch {}
+  return null;
+}
+
+const basePath = url => url.pathname.replace(/\/+$/, '');
+const hostIdentity = url => url.origin + basePath(url);
+
+function registerApplication(input, requestHost) {
+  const name = typeof input.name === 'string' ? input.name.trim() : '';
+  const rawUrl = typeof input.url === 'string' ? input.url.trim() : '';
+  const url = httpUrl(rawUrl);
+  const fields = {};
+  if (!name || name.length > 80) fields.name = 'Enter an application name between 1 and 80 characters.';
+  if (!url || !/^https?:\/\//i.test(rawUrl)) fields.url = 'Enter a valid HTTP or HTTPS URL without credentials.';
+  if (Object.keys(fields).length) throw new RequestError(400, 'Check the highlighted fields.', fields);
+  for (const existing of db.prepare('SELECT name, base_url FROM applications').all()) {
+    if (existing.name.trim().toLowerCase() === name.toLowerCase()) fields.name = 'An application with this name is already registered.';
+    const existingUrl = existing.base_url.startsWith('/') ? new URL(existing.base_url, `http://${requestHost}`) : httpUrl(existing.base_url);
+    if (existingUrl && hostIdentity(existingUrl) === hostIdentity(url)) fields.url = 'An application with this base URL is already registered.';
+  }
+  if (Object.keys(fields).length) throw new RequestError(409, 'Check the highlighted fields.', fields);
+  const id = randomUUID();
+  db.prepare('INSERT INTO applications VALUES (?, ?, ?, NULL, ?)').run(id, name, url.href, time());
+  log(id, 'Application registered', name, 'apps');
+  return { id };
+}
+
+function checkSdk(request, input) {
+  const app = requireApp(input.app);
+  const page = httpUrl(input.page);
+  const expected = app.built_in ? new URL(app.url, `http://${request.headers.host}`) : httpUrl(app.url);
+  const path = basePath(expected);
+  if (!page || request.headers.origin !== page.origin || page.origin !== expected.origin
+    || (basePath(page) !== path && !page.pathname.startsWith(`${path}/`))) {
+    throw new RequestError(409, 'The widget must start on the registered application URL.');
+  }
+  const checked = time();
+  db.prepare(`INSERT INTO sdk_checks (app_id, checked) VALUES (?, ?)
+    ON CONFLICT(app_id) DO UPDATE SET checked=excluded.checked`).run(app.id, checked);
+  return { checked };
 }
 
 function scopedWorkflows(id, publishedOnly = false) {
@@ -160,9 +256,17 @@ function appDetails(app) {
       json_extract(s.snapshot, '$.title'), 'check', s.ended
     FROM sessions s JOIN workflows w ON w.id=s.workflow_id WHERE w.app_id=? AND s.ended IS NOT NULL
   ) ORDER BY created DESC LIMIT 30`).all(app.id, app.id);
-  const runs = db.prepare('SELECT source_hash, route_map, workflow_count, analyzed FROM analysis_runs WHERE app_id=? ORDER BY id DESC LIMIT 20')
-    .all(app.id).map(({ route_map, ...run }) => ({ ...run, route_count: JSON.parse(route_map).length }));
-  return { app, workflows: scopedWorkflows(app.id), sessions, activity, runs,
+  const runs = db.prepare('SELECT id, state, changes, source_hash, route_map, workflow_count, analyzed FROM analysis_runs WHERE app_id=? ORDER BY id DESC LIMIT 20')
+    .all(app.id).map(({ route_map, changes, ...run }) => ({ ...run, changes: JSON.parse(changes), route_count: JSON.parse(route_map).length }));
+  const versions = new Map();
+  for (const { workflow_id, ...version } of db.prepare(`SELECT v.workflow_id, v.version, v.title, v.recorded,
+    json_array_length(v.definition, '$.steps') AS step_count
+    FROM workflow_versions v JOIN workflows w ON w.id=v.workflow_id WHERE w.app_id=? ORDER BY v.version DESC`).all(app.id)) {
+    if (!versions.has(workflow_id)) versions.set(workflow_id, []);
+    versions.get(workflow_id).push(version);
+  }
+  const workflows = scopedWorkflows(app.id).map(workflow => ({ ...workflow, versions: versions.get(workflow.id) ?? [] }));
+  return { app, workflows, sessions, activity, runs, applied: last?.analyzed ?? null,
     routes: last ? JSON.parse(last.route_map) : [], knowledge: last ? JSON.parse(last.knowledge) : {} };
 }
 
@@ -214,6 +318,11 @@ function sessionView(id, snapshot, status, index) {
 
 async function api(request, response, path) {
   const query = new URL(request.url, 'http://localhost').searchParams;
+  if (request.method === 'GET' && path === '/api/voice/status') return send(response, 200, { local: localVoiceEnabled(), streaming: localVoiceEnabled() });
+  if (request.method === 'POST' && path === '/api/voice/transcribe') return send(response, 200, await transcribe(request));
+  if (request.method === 'POST' && path === '/api/voice/live') return send(response, 201, openLiveVoice(query.get('mode') === 'wake'));
+  const live = path.match(/^\/api\/voice\/live\/([a-f0-9-]{36})(\/finish)?$/);
+  if (request.method === 'POST' && live) return send(response, 200, await streamLiveVoice(request, live[1], Boolean(live[2])));
   if (request.method === 'GET' && path === '/api/applications') return send(response, 200, appList());
   if (request.method === 'GET' && path === '/api/application') return send(response, 200, appDetails(requireApp(query.get('app'))));
   if (request.method === 'GET' && path === '/api/chat') return send(response, 200, chatIndex(requireApp(query.get('app'))));
@@ -231,27 +340,20 @@ async function api(request, response, path) {
   const input = await readBody(request, path === '/api/analyze' ? 2 * 1024 * 1024 : undefined);
   if (path === '/api/chat') return send(response, 200, transaction(() => chatReply(input)));
   if (path === '/api/applications') {
-    const name = typeof input.name === 'string' ? input.name.trim() : '';
-    let url;
-    try { url = new URL(input.url); } catch { throw new RequestError(400, 'Enter a valid application URL.'); }
-    if (!name || name.length > 80 || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
-      throw new RequestError(400, 'Enter an application name and an HTTP or HTTPS URL without credentials.');
-    }
-    const id = randomUUID();
-    transaction(() => {
-      db.prepare('INSERT INTO applications VALUES (?, ?, ?, NULL, ?)').run(id, name, url.href, time());
-      log(id, 'Application registered', name, 'apps');
-    });
-    return send(response, 201, { id });
+    return send(response, 201, transaction(() => registerApplication(input, request.headers.host)));
   }
+  if (path === '/api/sdk/check') return send(response, 200, checkSdk(request, input));
   if (path === '/api/analyze') {
     const app = db.prepare('SELECT id, name, source FROM applications WHERE id=?').get(String(input.id ?? ''));
     if (!app) throw new RequestError(404, 'Application not found.');
-    const markup = app.source ? readFileSync(resolve(root, app.source), 'utf8') : input.source;
-    if (typeof markup !== 'string' || !markup.trim() || Buffer.byteLength(markup) > 1024 * 1024) {
-      throw new RequestError(400, 'Choose an annotated HTML file up to 1 MB.');
+    const markup = input.source === undefined && app.source ? readFileSync(resolve(root, app.source), 'utf8') : input.source;
+    if (typeof markup !== 'string' || !markup.trim() || markup.includes('\0') || Buffer.byteLength(markup) > 1024 * 1024) {
+      throw new RequestError(400, 'Choose a non-empty UTF-8 annotated HTML file up to 1 MB.');
     }
     return send(response, 200, transaction(() => analyze(app, markup)));
+  }
+  if (path === '/api/analyze/apply') {
+    return send(response, 200, transaction(() => applyRevision(input.app, input.revision)));
   }
   if (path === '/api/workflows/status') {
     const workflow = db.prepare('SELECT * FROM workflows WHERE id=?').get(String(input.id ?? ''));
@@ -324,7 +426,9 @@ const server = createServer(async (request, response) => {
   } catch (error) {
     if (!(error instanceof RequestError)) console.error(error);
     if (response.headersSent || response.destroyed) return response.end();
-    send(response, error.status ?? 500, error.status ? error.message : 'The server could not complete this request.');
+    send(response, error.status ?? 500, {
+      error: error.status ? error.message : 'The server could not complete this request.', fields: error.fields
+    });
   }
 });
 server.listen(port, '127.0.0.1', () => console.log(`LARA workspace • http://127.0.0.1:${server.address().port}/`));
