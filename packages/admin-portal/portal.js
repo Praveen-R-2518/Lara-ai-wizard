@@ -1,11 +1,12 @@
 import { icon } from '/sdk/ui/icons.js';
 import { api, escapeHtml as esc, mountChat, mountChatPopup } from '/sdk/ui/chat.js';
-import { appUrl, applicationDirectory, applicationWorkspace, demoLauncher, button, link, tabs, workflowTable, label, pill } from './workspace.js';
+import { appUrl, applicationDirectory, applicationWorkspace, demoLauncher, directoryResults, button, date, link, tabs, workflowTable, label, pill } from './workspace.js';
 
 const root = document.querySelector('#workspace');
 const dialog = document.querySelector('#dialog');
 const toast = document.querySelector('#toast');
-let applications = [];
+let applications;
+let applicationsError;
 let info;
 let cleanupChat;
 let cleanupPopup;
@@ -13,9 +14,11 @@ let chatContext;
 let revision = 0;
 let toastTimer;
 let returnFocus;
+let focusSetupFor;
 
 const navLink = (title, symbol, href, selected) =>
   `<a class="nav-link" href="${href}" ${selected ? 'aria-current="page"' : ''}>${icon(symbol)}<span>${title}</span></a>`;
+const bell = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>';
 
 function getRoute() {
   const [view, second, third] = location.hash.slice(1).split('/');
@@ -50,11 +53,15 @@ function shell(path, content) {
   const name = { overview: 'Overview', conversations: 'Conversations', applications: 'Applications', demo: 'DEMO Application' }[path.view];
   return `<div class="shell"><aside class="sidebar">
     <a class="brand" href="#overview"><span class="brand-icon">${icon('spark')}</span><span>LARA<small>In-app AI assistant</small></span></a>
-    <nav class="nav-primary" aria-label="Workspace">${navLink('Overview', 'home', '#overview', path.view === 'overview')}${navLink('Conversations', 'chat', '#conversations', path.view === 'conversations')}${navLink('Applications', 'apps', '#applications', path.view === 'applications')}</nav>
-    <div class="sidebar-bottom"><nav aria-label="Demo launcher">${navLink('DEMO Application', 'play', '#demo', path.view === 'demo')}</nav>
+    <nav class="nav-primary" aria-label="Workspace">${navLink('Overview', 'home', '#overview', path.view === 'overview')}${navLink('Applications', 'apps', '#applications', path.view === 'applications')}${navLink('Conversations', 'chat', '#conversations', path.view === 'conversations')}${navLink('Demo apps', 'play', '#demo', path.view === 'demo')}</nav>
+    <div class="sidebar-bottom">
     <div class="account"><span class="avatar">TS</span><span><strong>Team Slytherin</strong><small>Local workspace</small></span></div></div>
     </aside><div class="main-shell"><header class="topbar"><div class="crumb"><span>Workspace</span>${icon('chevron')}<strong>${name}</strong></div>
-      <a class="top-chat" href="#conversations">${icon('chat')} <span>AI assistant</span></a>
+      <div class="actions header-actions"><a class="top-chat" href="#conversations" aria-label="AI assistant">${icon('chat')} <span>AI assistant</span></a>
+      <button class="btn outline alert-button" type="button" data-alerts aria-label="Alerts" title="Alerts">${bell}</button>
+      <details class="action-menu"><summary class="btn outline">Workspace menu ${icon('chevron')}</summary><nav class="menu-panel" aria-label="Workspace shortcuts">
+        <a href="#overview">Overview</a><a href="#applications">Applications</a><a href="#conversations">Conversations</a><a href="#demo">Demo apps</a>
+      </nav></details></div>
     </header><main class="content ${path.view === 'conversations' ? 'conversation-content' : ''}">${content}</main></div></div>`;
 }
 
@@ -68,6 +75,11 @@ function paint(path, content) {
   }
 }
 
+function loadError(message, retry, back = '') {
+  return `${back}<section class="card inset"><h2>${message}</h2>
+    <div class="actions">${button('Try again', 'clock', 'outline', retry)}</div></section>`;
+}
+
 async function show() {
   const current = ++revision;
   const path = getRoute();
@@ -75,6 +87,12 @@ async function show() {
   info = null;
   if (path.view === 'overview') {
     paint(path, overview());
+    return;
+  }
+  if (!applications) {
+    paint(path, applicationsError
+      ? loadError('Could not load applications', 'data-retry-applications')
+      : '<p class="empty" role="status">Loading applications…</p>');
     return;
   }
   if (path.view === 'conversations') {
@@ -94,15 +112,20 @@ async function show() {
     paint(path, applicationDirectory(applications));
     return;
   }
-  const previous = root.querySelector('.app-heading');
-  if (!previous) paint(path, '<p class="empty" role="status">Loading application…</p>');
+  paint(path, '<p class="empty" role="status">Loading application…</p>');
   try {
     const result = await api(`/api/application?app=${encodeURIComponent(path.app)}`);
     if (current !== revision) return;
     info = result;
+    applications = applications.map(app => app.id === result.app.id ? { ...app, ...result.app } : app);
     paint(path, applicationWorkspace(result, path.tab));
-  } catch (error) {
-    if (current === revision) paint(path, `<a class="back-link" href="#applications">← All applications</a><p class="empty">${esc(error.message)}</p>`);
+    if (focusSetupFor === result.app.id && path.tab === 'details') {
+      focusSetupFor = undefined;
+      root.querySelector('.setup-next')?.focus();
+    }
+  } catch {
+    if (current === revision) paint(path, loadError('Could not load application details', 'data-retry-details',
+      '<a class="back-link" href="#applications">← All applications</a>'));
   }
 }
 
@@ -119,18 +142,40 @@ function openDialog(content, source) {
 }
 dialog.addEventListener('close', () => { if (returnFocus?.isConnected) returnFocus.focus(); });
 
+async function loadAlerts() {
+  const feed = dialog.querySelector('[data-alert-feed]');
+  feed.innerHTML = '<p role="status">Loading alerts…</p>';
+  try {
+    const { activity } = await api('/api/dashboard');
+    feed.innerHTML = activity.length ? `<ul class="app-activity">${activity.map(item =>
+      `<li><span class="tile">${icon(item.icon)}</span><div><strong>${esc(item.title)}</strong><p>${esc(item.detail)}</p></div>
+        <time datetime="${esc(item.created)}">${date(item.created)}</time></li>`).join('')}</ul>` : '<p>No alerts yet.</p>';
+  } catch {
+    feed.innerHTML = `<p role="alert">Could not load alerts.</p>${button('Try again', 'clock', 'outline', 'data-retry-alerts')}`;
+  }
+}
+
 const formError = '<p class="form-error" role="alert" hidden></p>';
 function register(source) {
   openDialog(`<h2 id="dialog-title">Register application</h2><p>Add a host to the workspace. You can import its source after registration.</p>
-    <form id="register-form"><label>Application name<input name="name" maxlength="80" required autofocus></label>
-      <label>Base URL<input name="url" type="url" placeholder="https://app.example.com" required></label>
+    <form id="register-form" novalidate><label>Application name<input name="name" maxlength="80" required autofocus aria-describedby="register-name-error"></label>
+      <p id="register-name-error" class="form-error" role="alert" hidden></p>
+      <label>Base URL<input name="url" type="url" placeholder="https://app.example.com" required aria-describedby="register-url-error"></label>
+      <p id="register-url-error" class="form-error" role="alert" hidden></p>
       ${formError}<div class="actions"><button class="btn primary">Register application</button>${button('Cancel', 'close', 'outline', 'data-close')}</div></form>`, source);
 }
 
 function importSource(app, source) {
-  openDialog(`<h2 id="dialog-title">Import application source</h2><p>Choose an annotated HTML file for ${esc(app.name)}.</p>
+  openDialog(`<h2 id="dialog-title">Import application source</h2><p>Choose a UTF-8 annotated HTML file up to 1 MB for ${esc(app.name)}. The import stages a revision for review.</p>
     <form id="source-form" data-app="${esc(app.id)}"><label>HTML file<input name="source" type="file" accept=".html,.htm,text/html" required></label>
-      ${formError}<div class="actions"><button class="btn primary">Analyze source</button>${button('Cancel', 'close', 'outline', 'data-close')}</div></form>`, source);
+      ${formError}<div class="actions"><button class="btn primary">Stage revision</button>${button('Cancel', 'close', 'outline', 'data-close')}</div></form>`, source);
+}
+
+async function showStaged(app, result) {
+  showToast(`Revision #${result.revision} staged for review.`);
+  const next = appUrl(app, 'source');
+  if (location.hash === next) await show();
+  else location.hash = next;
 }
 
 function workflowDetails(item, source) {
@@ -138,9 +183,14 @@ function workflowDetails(item, source) {
     published: ['Return to review', 'under-review'] }[item.status];
   const action = next && (item.verification.valid || next[1] === 'under-review')
     ? button(next[0], 'check', 'primary', `data-id="${esc(item.id)}" data-next="${next[1]}"`) : '';
+  const versions = item.versions ?? [{ version: item.version, title: item.title, step_count: item.steps.length, recorded: item.updated }];
   openDialog(`<h2 id="dialog-title">${esc(item.title)}</h2><p>Version ${item.version} · ${pill(item.status)}</p>
-    <p>${item.verification.valid ? 'All annotated targets passed source validation.' : esc(item.verification.issues.join(' '))}</p>
-    <ol class="step-list">${item.steps.map(step => `<li>${esc(step.instruction)}<small>${esc(step.route)} / ${esc(step.target)} · ${esc(label(step.action))}</small></li>`).join('')}</ol>
+    <div class="dialog-sections" role="group" aria-label="Workflow sections">
+      ${['Steps', 'Verification', 'Versions'].map((section, index) => `<button type="button" class="btn outline" data-workflow-section="${index}" aria-controls="workflow-section-${index}" aria-pressed="${index === 0}">${section}</button>`).join('')}</div>
+    <section id="workflow-section-0" data-workflow-panel><ol class="step-list">${item.steps.map(step => `<li>${esc(step.instruction)}<small>${esc(step.route)} / ${esc(step.target)} · ${esc(label(step.action))}</small></li>`).join('')}</ol></section>
+    <section id="workflow-section-1" data-workflow-panel hidden><p>${item.verification.valid ? 'All annotated targets passed source validation.' : esc(item.verification.issues.join(' '))}</p></section>
+    <section id="workflow-section-2" data-workflow-panel hidden><div class="table-wrap"><table><thead><tr><th>Version</th><th>Title</th><th>Steps</th><th>Recorded</th></tr></thead>
+      <tbody>${versions.map(version => `<tr><td>${version.version}${version.version === item.version ? ' (current)' : ''}</td><td>${esc(version.title)}</td><td>${version.step_count}</td><td>${date(version.recorded)}</td></tr>`).join('')}</tbody></table></div></section>
     ${formError}<div class="actions">${action}${button('Close', 'close', 'outline', 'data-close')}</div>`, source);
 }
 
@@ -153,36 +203,95 @@ function renderFiltered() {
 }
 
 function displayError(error) {
-  const region = dialog.open && dialog.querySelector('.form-error');
+  const form = dialog.open && dialog.querySelector('#register-form');
+  if (form && error.fields) {
+    let first;
+    for (const name of ['name', 'url']) {
+      if (!error.fields[name]) continue;
+      const input = form.elements[name];
+      const message = form.querySelector(`#register-${name}-error`);
+      message.textContent = error.fields[name];
+      message.hidden = false;
+      input.setAttribute('aria-invalid', 'true');
+      first ??= input;
+    }
+    if (first) { first.focus(); return; }
+  }
+  const region = dialog.open && dialog.querySelector('.form-error:not([id])');
   if (region) { region.hidden = false; region.textContent = error.message; }
   else showToast(error.message);
 }
 
 async function loadApps() {
-  applications = await api('/api/applications');
-  cleanupPopup?.();
-  cleanupPopup = mountChatPopup(applications, () => getRoute().app ?? chatContext);
+  applications = undefined;
+  applicationsError = false;
+  if (getRoute().view !== 'overview') show();
+  try {
+    applications = await api('/api/applications');
+    cleanupPopup?.();
+    cleanupPopup = mountChatPopup(applications, () => getRoute().app ?? chatContext);
+  } catch {
+    applicationsError = true;
+  }
+  if (getRoute().view !== 'overview') await show();
 }
 
 window.addEventListener('hashchange', () => {
   window.scrollTo(0, 0);
   show();
 });
-window.addEventListener('pageshow', event => { if (event.persisted) show(); });
-root.addEventListener('input', event => { if (event.target.matches('#search, #status')) renderFiltered(); });
+window.addEventListener('pageshow', event => { if (event.persisted) loadApps(); });
+root.addEventListener('input', event => {
+  if (event.target.matches('#search, #status')) renderFiltered();
+  if (event.target.matches('#app-search, #app-status')) {
+    const search = root.querySelector('#app-search').value.trim().toLowerCase();
+    const status = root.querySelector('#app-status').value;
+    root.querySelector('#application-results').innerHTML = directoryResults(applications, search, status);
+  }
+});
+root.addEventListener('click', event => {
+  const menu = event.target.closest('.action-menu');
+  for (const open of root.querySelectorAll('.action-menu[open]')) if (open !== menu || event.target.closest('a, button')) open.open = false;
+});
 document.addEventListener('click', async event => {
   const control = event.target.closest('button');
   if (!control) return;
+  if ('alerts' in control.dataset) {
+    openDialog(`<h2 id="dialog-title">Alerts</h2><div data-alert-feed></div>
+      <div class="actions">${button('Close', 'close', 'outline', 'data-close')}</div>`, control);
+    return loadAlerts();
+  }
+  if ('retryAlerts' in control.dataset) return loadAlerts();
+  if ('workflowSection' in control.dataset) {
+    const index = Number(control.dataset.workflowSection);
+    dialog.querySelectorAll('[data-workflow-section]').forEach((tab, position) => tab.setAttribute('aria-pressed', String(position === index)));
+    dialog.querySelectorAll('[data-workflow-panel]').forEach((panel, position) => { panel.hidden = position !== index; });
+    return;
+  }
+  if ('retryApplications' in control.dataset) return loadApps();
+  if ('retryDetails' in control.dataset) return show();
   if ('close' in control.dataset) return dialog.close();
   if ('register' in control.dataset) return register(control);
   if (control.dataset.import && info) return importSource(info.app, control);
+  if (control.dataset.applySource && info) {
+    openDialog(`<h2 id="dialog-title">Apply source revision?</h2>
+      <p>Applying changes updates the knowledge base. Changed workflows and workflows with changed controls return to review. Removed workflows are archived.</p>
+      ${formError}<div class="actions">${button('Confirm apply revision', 'check', 'primary',
+        `data-confirm-source="${esc(control.dataset.applySource)}" data-app="${esc(info.app.id)}"`)}
+      ${button('Cancel', 'close', 'outline', 'data-close')}</div>`, control);
+    return;
+  }
   if (control.dataset.workflow && info) return workflowDetails(info.workflows.find(item => item.id === control.dataset.workflow), control);
-  if (!control.dataset.analyze && !control.dataset.next) return;
+  if (!control.dataset.analyze && !control.dataset.next && !control.dataset.confirmSource) return;
   control.disabled = true;
   try {
     if (control.dataset.analyze) {
       const result = await api('/api/analyze', { id: control.dataset.analyze });
-      showToast(`Analyzed ${result.routes} screens and ${result.workflows} workflows.`);
+      return await showStaged(control.dataset.analyze, result);
+    } else if (control.dataset.confirmSource) {
+      await api('/api/analyze/apply', { app: control.dataset.app, revision: Number(control.dataset.confirmSource) });
+      dialog.close();
+      showToast('Source revision applied.');
     } else {
       await api('/api/workflows/status', { id: control.dataset.id, status: control.dataset.next });
       dialog.close();
@@ -197,26 +306,30 @@ dialog.addEventListener('submit', async event => {
   const form = event.target;
   const submit = form.querySelector('button:not([type])');
   submit.disabled = true;
-  form.querySelector('.form-error').hidden = true;
+  for (const error of form.querySelectorAll('.form-error')) error.hidden = true;
+  for (const input of form.querySelectorAll('[aria-invalid]')) input.removeAttribute('aria-invalid');
   try {
     if (form.id === 'source-form') {
       const file = form.elements.source.files[0];
-      if (!file || file.size > 1024 * 1024) throw new Error('Choose an annotated HTML file up to 1 MB.');
-      const result = await api('/api/analyze', { id: form.dataset.app, source: await file.text() });
+      if (!file?.size || file.size > 1024 * 1024 || !/\.html?$/i.test(file.name)) {
+        throw new Error('Choose a non-empty .html or .htm file up to 1 MB.');
+      }
+      let source;
+      try { source = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()); }
+      catch { throw new Error('Save the HTML file with UTF-8 encoding and upload it again.'); }
+      const result = await api('/api/analyze', { id: form.dataset.app, source });
       dialog.close();
-      showToast(`Analyzed ${result.routes} screens and ${result.workflows} workflows.`);
-      await show();
+      await showStaged(form.dataset.app, result);
     } else {
-      await api('/api/applications', Object.fromEntries(new FormData(form)));
+      const { id } = await api('/api/applications', Object.fromEntries(new FormData(form)));
       dialog.close();
       showToast('Application registered.');
+      focusSetupFor = id;
+      location.hash = appUrl(id);
       await loadApps();
-      await show();
     }
   } catch (error) { displayError(error); } finally { submit.disabled = false; }
 });
 
-const initialRoute = getRoute();
-if (initialRoute.view === 'overview') show();
-else paint(initialRoute, '<p class="empty" role="status">Loading LARA…</p>');
-loadApps().then(() => { if (getRoute().view !== 'overview') show(); }).catch(error => showToast(error.message));
+if (getRoute().view === 'overview') show();
+loadApps();
