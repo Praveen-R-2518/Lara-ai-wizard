@@ -37,24 +37,98 @@ async function prepareLocalSpeech(Recognition, lang, onStatus) {
   }
 }
 
-export async function captureSpeech({ onStatus = () => {}, onTranscript = () => {}, stopSignal } = {}) {
+export async function captureSpeech({ onStatus = () => {}, onTranscript = () => {}, stopSignal, wake = false } = {}) {
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (stopSignal?.aborted) throw voiceError('aborted');
   if (window.isSecureContext === false) throw new Error('Open this page over HTTPS or localhost to use the microphone.');
   if (canRecord()) {
     const { local, streaming } = await localTranscription();
-    if (streaming && window.AudioWorkletNode) return transcribeLive(onStatus, onTranscript, stopSignal);
-    if (local) return transcribeRecording(onStatus, stopSignal);
+    if (stopSignal?.aborted) throw voiceError('aborted');
+    if (streaming && window.AudioWorkletNode) return transcribeLive(onStatus, onTranscript, stopSignal, wake);
+    if (local && !wake) return transcribeRecording(onStatus, stopSignal);
   }
   if (!Recognition) throw new Error('This browser does not support voice input. Use your device’s dictation or open the page in regular Chrome.');
   const pageLanguage = document.documentElement.lang;
   const lang = !pageLanguage || pageLanguage.toLowerCase() === 'en' ? 'en-US' : pageLanguage;
   const local = Recognition.available ? await prepareLocalSpeech(Recognition, lang, onStatus) : false;
   try {
-    return await recognize(Recognition, lang, local, onStatus);
+    return await recognize(Recognition, lang, local, onStatus, onTranscript, stopSignal, wake);
   } catch (error) {
     if (!local || !['language-not-supported', 'service-not-allowed', 'network'].includes(error.code)) throw error;
-    return recognize(Recognition, lang, false, onStatus);
+    return recognize(Recognition, lang, false, onStatus, onTranscript, stopSignal, wake);
   }
+}
+
+export function createWakeListener({ onWake, onState }) {
+  let enabled = false;
+  let paused = false;
+  let current;
+  let retry;
+
+  function report(message) {
+    onState({ enabled, message });
+  }
+
+  function sync() {
+    clearTimeout(retry);
+    if (!enabled || paused || document.hidden) {
+      current?.abort();
+      if (enabled) report(paused ? 'Hey LARA is paused while the widget is open.' : '');
+      return;
+    }
+    if (!current) void listen();
+  }
+
+  async function listen() {
+    const controller = new AbortController();
+    current = controller;
+    function match(text) {
+      if (!controller.signal.aborted && /\bhey[\s,.!?-]+(?:lara|larah|laura)\b/i.test(text)) {
+        paused = true;
+        sync();
+        onWake();
+      }
+    }
+
+    report('Starting Hey LARA…');
+    try {
+      const transcript = await captureSpeech({
+        wake: true,
+        stopSignal: controller.signal,
+        onStatus: (message, active) => {
+          if (!controller.signal.aborted && (active || message === 'Listening…')) report('Listening for “Hey LARA”…');
+        }
+      });
+      match(transcript);
+    } catch (error) {
+      if (!controller.signal.aborted && error.code !== 'no-speech') {
+        enabled = false;
+        report(error.message);
+      }
+    } finally {
+      current = undefined;
+      if (enabled && !paused && !document.hidden) retry = setTimeout(sync, 250);
+    }
+  }
+
+  document.addEventListener('visibilitychange', sync);
+  window.addEventListener('pagehide', () => {
+    enabled = false;
+    sync();
+    report('');
+  });
+  return {
+    get enabled() { return enabled; },
+    setEnabled(value) {
+      enabled = value;
+      sync();
+      if (!enabled) report('');
+    },
+    setPaused(value) {
+      paused = value;
+      sync();
+    }
+  };
 }
 
 async function localTranscription() {
@@ -84,19 +158,21 @@ async function voiceRequest(path, audio) {
   return result;
 }
 
-async function transcribeLive(onStatus, onTranscript, stopSignal) {
+async function transcribeLive(onStatus, onTranscript, stopSignal, wake) {
   const stream = await microphone();
   let context;
   let path;
   let complete = false;
   try {
+    if (stopSignal?.aborted) throw voiceError('aborted');
     context = new window.AudioContext({ sampleRate: 16000 });
     if (context.sampleRate !== 16000 || !context.audioWorklet) {
+      if (wake) throw new Error('Hey LARA requires live microphone support in this browser.');
       return await transcribeStreamRecording(stream, onStatus, stopSignal);
     }
     await context.audioWorklet.addModule(new URL('./live-audio.js', import.meta.url));
     await context.resume();
-    const { id } = await voiceRequest('/api/voice/live');
+    const { id } = await voiceRequest(wake ? '/api/voice/live?mode=wake' : '/api/voice/live');
     path = '/api/voice/live/' + encodeURIComponent(id);
     const processor = new window.AudioWorkletNode(context, 'lara-live-audio');
     const input = context.createMediaStreamSource(stream);
@@ -219,19 +295,29 @@ async function toPcm(blob) {
   return pcm.buffer;
 }
 
-function recognize(Recognition, lang, local, onStatus) {
+function recognize(Recognition, lang, local, onStatus, onTranscript, stopSignal, wake) {
   return new Promise((resolve, reject) => {
     const recognition = new Recognition();
     recognition.lang = lang;
     recognition.continuous = false;
-    recognition.interimResults = false;
+    recognition.interimResults = !wake;
     if (local) recognition.processLocally = true;
 
     function finish(error, transcript) {
       clearTimeout(timer);
+      stopSignal?.removeEventListener('abort', stop);
       recognition.onstart = recognition.onresult = recognition.onerror = recognition.onend = null;
       if (error) reject(error);
       else resolve(transcript);
+    }
+
+    function stop() {
+      if (wake) {
+        finish(voiceError('aborted'));
+        recognition.abort();
+      } else {
+        try { recognition.stop(); } catch { finish(voiceError('no-speech')); }
+      }
     }
 
     const timer = setTimeout(() => {
@@ -239,13 +325,19 @@ function recognize(Recognition, lang, local, onStatus) {
       recognition.abort();
     }, 20_000);
     onStatus('Starting microphone…');
-    recognition.onstart = () => onStatus('Listening…');
+    recognition.onstart = () => onStatus('Listening…', true);
     recognition.onresult = event => {
-      const transcript = event.results[event.resultIndex ?? 0]?.[0]?.transcript?.trim();
-      if (transcript) finish(null, transcript);
+      const result = event.results[event.resultIndex ?? 0];
+      const transcript = result?.[0]?.transcript?.trim();
+      if (transcript) {
+        onTranscript(transcript);
+        if (result.isFinal !== false) finish(null, transcript);
+      }
     };
     recognition.onerror = event => finish(voiceError(event.error));
     recognition.onend = () => finish(voiceError('no-speech'));
+    if (stopSignal?.aborted) { finish(voiceError('aborted')); return; }
+    stopSignal?.addEventListener('abort', stop, { once: true });
     try { recognition.start(); }
     catch (error) { finish(voiceError(error.name === 'NotAllowedError' || error.name === 'SecurityError' ? 'not-allowed' : 'start-failed')); }
   });

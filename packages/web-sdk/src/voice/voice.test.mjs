@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { captureSpeech } from './voice.js';
+import { captureSpeech, createWakeListener } from './voice.js';
+import { setTimeout as delay } from 'node:timers/promises';
 
 function browser(t, { events, availability }) {
   const sessions = [];
   let installs = 0;
   class Recognition {
+    abort() {}
     start() {
       sessions.push({ lang: this.lang, local: Boolean(this.processLocally) });
       const event = events.shift();
       queueMicrotask(() => {
         this.onstart?.();
+        if (!event) return;
         if (event.code) this.onerror?.({ error: event.code });
         else this.onresult?.({ resultIndex: 0, results: [[{ transcript: event.text }]] });
         this.onend?.();
@@ -23,8 +26,8 @@ function browser(t, { events, availability }) {
   }
   const oldWindow = globalThis.window;
   const oldDocument = globalThis.document;
-  globalThis.window = { webkitSpeechRecognition: Recognition, isSecureContext: true };
-  globalThis.document = { documentElement: { lang: 'en' } };
+  globalThis.window = Object.assign(new EventTarget(), { webkitSpeechRecognition: Recognition, isSecureContext: true });
+  globalThis.document = Object.assign(new EventTarget(), { documentElement: { lang: 'en' } });
   t.after(() => { globalThis.window = oldWindow; globalThis.document = oldDocument; });
   return { sessions, installs: () => installs };
 }
@@ -55,4 +58,33 @@ test('reports microphone permission and network errors separately', async t => {
   await assert.rejects(captureSpeech(), /Allow microphone access/);
   assert.equal(sessions.length, 1);
   await assert.rejects(captureSpeech(), /Open this page in regular Chrome/);
+});
+
+test('ignores unrelated speech, opens on the wake phrase, and listens again after closing', async t => {
+  const { sessions } = browser(t, { events: [{ text: 'LARA' }, { text: 'Hey, LARA!' }, { text: 'Hey Laura' }] });
+  let opened = 0;
+  const wake = createWakeListener({ onWake: () => { opened += 1; }, onState: () => {} });
+  t.after(() => wake.setEnabled(false));
+  assert.equal(sessions.length, 0);
+  wake.setEnabled(true);
+  await delay(0);
+  assert.equal(opened, 0);
+  await delay(300);
+  assert.equal(opened, 1);
+  await delay(300);
+  assert.equal(sessions.length, 2);
+  wake.setPaused(false);
+  await delay(0);
+  assert.equal(opened, 2);
+});
+
+test('stops wake listening when microphone permission is blocked', async t => {
+  const { sessions } = browser(t, { events: [{ code: 'not-allowed' }] });
+  const states = [];
+  const wake = createWakeListener({ onWake: () => assert.fail('Opened with microphone blocked'), onState: state => states.push(state) });
+  wake.setEnabled(true);
+  await delay(300);
+  assert.equal(sessions.length, 1);
+  assert.equal(wake.enabled, false);
+  assert.match(states.at(-1).message, /Allow microphone access/);
 });
