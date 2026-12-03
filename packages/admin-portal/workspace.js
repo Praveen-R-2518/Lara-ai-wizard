@@ -118,9 +118,9 @@ function changeList(changes) {
 
 function sdkInstructions(app) {
   const scriptString = value => JSON.stringify(value).replaceAll('<', '\\u003c');
-  const example = `<link rel="stylesheet" href="/sdk/ui/chat.css">
-<link rel="stylesheet" href="/sdk/ui/wizard.css">
-<script type="module">
+  const example = `<link rel="stylesheet" href="/sdk/ui/chat.css" vite-ignore>
+<link rel="stylesheet" href="/sdk/ui/wizard.css" vite-ignore>
+<script type="module" vite-ignore>
   import { mountLara } from '/sdk/ui/wizard.js';
   mountLara({
     app: ${scriptString(app.id)},
@@ -216,6 +216,7 @@ export function applicationWorkspace(info, tab) {
       ${link('Open host', 'external', app.url)}${link('Chat about this app', 'chat', `#conversations/${encodeURIComponent(app.id)}`, 'primary')}
       <details class="action-menu"><summary class="btn outline">More actions</summary><div class="menu-panel">
         ${sourceActions(app)}<a href="${appUrl(app.id, 'activity')}">View activity</a>
+        ${app.built_in ? '' : button('Delete application', 'minus', 'danger-outline', 'data-delete-app')}
       </div></details></div></div>
     <nav class="app-tabs" aria-label="${esc(app.name)} sections">${Object.entries(tabs).map(([id, [text, symbol]]) =>
       `<a href="${appUrl(app.id, id)}" ${id === tab ? 'aria-current="page"' : ''}>${icon(symbol)}${text}</a>`).join('')}</nav>

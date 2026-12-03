@@ -146,4 +146,19 @@ test('source review, app-scoped retrieval and validated session progression', { 
   assert.deepEqual((await api('/api/chat?app=demo-desk')).threads, []);
   const deskChat = await api('/api/chat', { app: 'demo-desk', question: 'What products are available?' });
   assert.doesNotMatch(deskChat.messages[1].content, /Headphones|Mini Speaker/);
+
+  await api('/api/workflows/status', { id: customId, status: 'approved' });
+  await api('/api/workflows/status', { id: customId, status: 'published' });
+  const customSession = await api('/api/sessions', { app: customApp.id, query: 'Send message' }, 201);
+  const customEvent = { index: 0, action: 'pause' };
+  await api(`/api/sessions/${customSession.id}/events`, customEvent);
+  await api('/api/applications/delete', { id: 'demo-shop' }, 409);
+  assert.deepEqual(await api('/api/applications/delete', { id: customApp.id }), customApp);
+  await api('/api/applications/delete', { id: customApp.id }, 404);
+  await api(`/api/application?app=${customApp.id}`, undefined, 404);
+  await api(`/api/chat/thread?app=${customApp.id}&thread=${customChat.thread}`, undefined, 404);
+  await api(`/api/sessions/${customSession.id}/events`, customEvent, 404);
+  assert.deepEqual((await api('/api/applications')).map(app => app.id).sort(), ['demo-desk', 'demo-shop']);
+  assert.deepEqual(await api(`/api/chat/thread?app=demo-shop&thread=${firstChat.thread}`), followup.messages);
+  await api('/api/applications', { name: 'Sample host', url: 'https://example.test/app/' }, 201);
 });

@@ -184,6 +184,9 @@ function openDialog(content, source) {
   dialog.showModal();
 }
 dialog.addEventListener('close', () => { if (returnFocus?.isConnected) returnFocus.focus(); });
+dialog.addEventListener('cancel', event => {
+  if (dialog.querySelector('#delete-application-form button[type="submit"]:disabled')) event.preventDefault();
+});
 
 async function loadAlerts() {
   const feed = dialog.querySelector('[data-alert-feed]');
@@ -206,6 +209,15 @@ function register(source) {
       <label>Base URL<input name="url" type="url" placeholder="http://localhost:3000" required aria-describedby="register-url-error"></label>
       <p id="register-url-error" class="form-error" role="alert" hidden></p>
       ${formError}<div class="actions"><button class="btn primary">Register application</button>${button('Cancel', 'close', 'outline', 'data-close')}</div></form>`, source);
+}
+
+function confirmApplicationDeletion(app, source) {
+  openDialog(`<h2 id="dialog-title">Delete application?</h2>
+    <p>This permanently removes <strong>${esc(app.name)}</strong> and its source revisions, workflows, conversations, and guidance history from LARA. Your website files stay as they are.</p>
+    <form id="delete-application-form" data-app="${esc(app.id)}">
+      ${formError}<div class="actions"><button class="btn outline" type="button" data-close autofocus>Cancel</button>
+      <button class="btn danger" type="submit">Delete application</button></div>
+    </form>`, source.closest('.action-menu').querySelector('summary'));
 }
 
 function importSource(app, source) {
@@ -317,6 +329,7 @@ document.addEventListener('click', async event => {
   if ('checkSdk' in control.dataset) return refreshSdkCheck(control);
   if ('close' in control.dataset) return dialog.close();
   if ('register' in control.dataset) return register(control);
+  if ('deleteApp' in control.dataset && info) return confirmApplicationDeletion(info.app, control);
   if (control.dataset.import && info) return importSource(info.app, control);
   if (control.dataset.applySource && info) {
     openDialog(`<h2 id="dialog-title">Apply source revision?</h2>
@@ -349,12 +362,21 @@ document.addEventListener('click', async event => {
 dialog.addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.target;
-  const submit = form.querySelector('button:not([type])');
+  const submit = form.querySelector('button[type="submit"], button:not([type])');
+  const cancel = form.id === 'delete-application-form' ? form.querySelector('[data-close]') : null;
   submit.disabled = true;
+  if (cancel) cancel.disabled = true;
   for (const error of form.querySelectorAll('.form-error')) error.hidden = true;
   for (const input of form.querySelectorAll('[aria-invalid]')) input.removeAttribute('aria-invalid');
   try {
-    if (form.id === 'source-form') {
+    if (form.id === 'delete-application-form') {
+      const { id } = await api('/api/applications/delete', { id: form.dataset.app });
+      if (chatContext === id) chatContext = undefined;
+      dialog.close();
+      showToast('Application deleted.');
+      location.hash = '#applications';
+      await loadApps();
+    } else if (form.id === 'source-form') {
       const file = form.elements.source.files[0];
       if (!file?.size || file.size > 1024 * 1024 || !/\.html?$/i.test(file.name)) {
         throw new Error('Choose a non-empty .html or .htm file up to 1 MB.');
@@ -373,7 +395,10 @@ dialog.addEventListener('submit', async event => {
       location.hash = appUrl(id);
       await loadApps();
     }
-  } catch (error) { displayError(error); } finally { submit.disabled = false; }
+  } catch (error) { displayError(error); } finally {
+    submit.disabled = false;
+    if (cancel) cancel.disabled = false;
+  }
 });
 
 if (getRoute().view === 'overview') show();

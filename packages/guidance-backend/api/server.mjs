@@ -224,6 +224,25 @@ function registerApplication(input, requestHost) {
   return { id };
 }
 
+function deleteApplication(id) {
+  const app = requireApp(id);
+  if (app.built_in) throw new RequestError(409, 'Built-in demo applications cannot be deleted.');
+
+  const workflows = 'SELECT id FROM workflows WHERE app_id=?';
+  const conversations = 'SELECT id FROM conversations WHERE app_id=?';
+  db.prepare(`DELETE FROM session_events WHERE session_id IN (SELECT id FROM sessions WHERE workflow_id IN (${workflows}))`).run(app.id);
+  db.prepare(`DELETE FROM sessions WHERE workflow_id IN (${workflows})`).run(app.id);
+  db.prepare(`DELETE FROM workflow_versions WHERE workflow_id IN (${workflows})`).run(app.id);
+  db.prepare(`DELETE FROM messages WHERE conversation_id IN (${conversations})`).run(app.id);
+  db.prepare('DELETE FROM conversations WHERE app_id=?').run(app.id);
+  db.prepare('DELETE FROM workflows WHERE app_id=?').run(app.id);
+  db.prepare('DELETE FROM analysis_runs WHERE app_id=?').run(app.id);
+  db.prepare('DELETE FROM sdk_checks WHERE app_id=?').run(app.id);
+  db.prepare('DELETE FROM activity WHERE app_id=?').run(app.id);
+  db.prepare('DELETE FROM applications WHERE id=?').run(app.id);
+  return { id: app.id };
+}
+
 function checkSdk(request, input) {
   const app = requireApp(input.app);
   const page = httpUrl(input.page);
@@ -341,6 +360,9 @@ async function api(request, response, path) {
   if (path === '/api/chat') return send(response, 200, transaction(() => chatReply(input)));
   if (path === '/api/applications') {
     return send(response, 201, transaction(() => registerApplication(input, request.headers.host)));
+  }
+  if (path === '/api/applications/delete') {
+    return send(response, 200, transaction(() => deleteApplication(input.id)));
   }
   if (path === '/api/sdk/check') return send(response, 200, checkSdk(request, input));
   if (path === '/api/analyze') {
