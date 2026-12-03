@@ -1,5 +1,5 @@
 import { icon } from './icons.js';
-import { captureSpeech, voiceAvailable } from '../voice/voice.js';
+import * as voice from '../voice/voice.js';
 
 export const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, character =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
@@ -9,7 +9,11 @@ export async function api(path, body) {
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
   const response = await fetch(path, options);
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error ?? 'LARA couldn’t complete the request.');
+  if (!response.ok) {
+    const error = new Error(data.error ?? 'LARA couldn’t complete the request.');
+    error.fields = data.fields;
+    throw error;
+  }
   return data;
 }
 
@@ -60,6 +64,9 @@ export function mountChat(container, { apps, appId, compact = false, onApp, onWa
   let selected = apps.some(app => app.id === appId) ? appId : apps[0]?.id;
   let sending = false;
   let listening = false;
+  let voiceStatus = '';
+  let stopRecording;
+  let recording = false;
   const name = () => apps.find(app => app.id === selected)?.name ?? 'your application';
   const threadUrl = () => `/#conversations/${encodeURIComponent(selected ?? '')}`;
   if (!selected) {
@@ -84,7 +91,7 @@ export function mountChat(container, { apps, appId, compact = false, onApp, onWa
       <div class="chat-log" role="log" aria-label="Messages"></div>
       <div class="chat-status" role="status"></div>
       <form class="chat-form"><textarea required maxlength="1200" rows="1" aria-label="Message LARA" placeholder="Ask LARA about this application…"></textarea>
-        <button type="button" class="chat-mic" aria-label="Speak a message" ${voiceAvailable() ? '' : 'hidden'}>${icon('mic')}</button>
+        <button type="button" class="chat-mic" aria-label="Speak a message" ${voice.voiceAvailable() ? '' : 'hidden'}>${icon('mic')}</button>
         <button class="chat-send" aria-label="Send message">${icon('send')}</button></form>
     </div>
   </section>`;
@@ -106,8 +113,12 @@ export function mountChat(container, { apps, appId, compact = false, onApp, onWa
     if (expand) expand.href = threadUrl();
     newChat.disabled = data.busy;
     form.querySelector('.chat-send').disabled = data.busy || listening;
-    mic.disabled = data.busy || listening;
-    status.textContent = data.error || (listening ? 'Listening…' : sending && data.busy ? 'LARA is finding an answer…' : '');
+    input.readOnly = listening;
+    mic.disabled = listening ? !recording : data.busy;
+    mic.setAttribute('aria-label', recording ? 'Stop listening' : 'Speak a message');
+    mic.setAttribute('aria-pressed', String(recording));
+    mic.title = recording ? 'Stop listening' : 'Speak a message';
+    status.textContent = voiceStatus || data.error || (sending && data.busy ? 'LARA is finding an answer…' : '');
     history.innerHTML = data.threads.length ? data.threads.map(thread =>
       `<button type="button" class="chat-thread" data-thread="${escapeHtml(thread.id)}" aria-pressed="${thread.id === data.thread}" ${data.busy ? 'disabled' : ''}>
         ${icon('chat')}<span>${escapeHtml(thread.title)}</span></button>`).join('') : '<p class="chat-history-empty">Your chats will appear here.</p>';
@@ -159,7 +170,7 @@ export function mountChat(container, { apps, appId, compact = false, onApp, onWa
     }
   }
 
-  form.addEventListener('submit', event => { event.preventDefault(); send(input.value); });
+  form.addEventListener('submit', event => { event.preventDefault(); if (!listening) send(input.value); });
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
@@ -167,19 +178,48 @@ export function mountChat(container, { apps, appId, compact = false, onApp, onWa
     }
   });
   mic.addEventListener('click', async () => {
+    if (listening) {
+      if (recording) stopRecording.abort();
+      return;
+    }
+    stopRecording = new AbortController();
     listening = true;
     const app = selected;
+    const data = model(app);
+    const thread = data.thread;
+    const sameDraft = () => app === selected && data.thread === thread && input.isConnected;
+    const draft = input.value.trimEnd();
+    const updateDraft = text => {
+      if (sameDraft()) input.value = [draft, text].filter(Boolean).join(' ').slice(0, input.maxLength);
+    };
+    data.error = '';
+    voiceStatus = 'Starting microphone…';
     render();
     try {
-      const speech = await captureSpeech();
-      if (app === selected && input.isConnected) input.value = speech;
-    } catch (error) { model(app).error = error.message; } finally {
+      const speech = await voice.captureSpeech({
+        stopSignal: stopRecording.signal,
+        onTranscript: updateDraft,
+        onStatus: (message, canStop = false) => {
+          recording = canStop;
+          if (sameDraft()) { voiceStatus = message; render(); }
+          else if (canStop) stopRecording.abort();
+        }
+      });
+      updateDraft(speech);
+    } catch (error) {
+      if (sameDraft()) data.error = error.message;
+    } finally {
       listening = false;
+      recording = false;
+      stopRecording = undefined;
+      voiceStatus = '';
       render();
+      if (sameDraft() && input.getClientRects().length) input.focus();
     }
   });
   container.querySelector('select')?.addEventListener('change', event => {
     selected = event.target.value;
+    voiceStatus = '';
     input.value = '';
     onApp?.(selected);
     render();
@@ -218,6 +258,25 @@ export function mountChat(container, { apps, appId, compact = false, onApp, onWa
   return () => { changes.removeEventListener('chat', listener); container.removeEventListener('click', handleClick); };
 }
 
+export const wakeStatusMarkup = '<p class="lara-wake-status" role="status" hidden></p>';
+
+export function mountWakeListener(widget, onWake) {
+  const status = widget.querySelector('.lara-wake-status');
+  function showStatus(message) {
+    status.textContent = message;
+    status.hidden = !message;
+  }
+  if (window.isSecureContext === false) return showStatus('Open this page over HTTPS or localhost to use Hey LARA.');
+  if (!voice.createWakeListener) return showStatus('Hey LARA is unavailable in this preview. Reload the updated LARA page.');
+  if (!voice.voiceAvailable()) return showStatus('Open this page in Edge or Chrome and allow microphone access to use Hey LARA.');
+  const wake = voice.createWakeListener({
+    onWake,
+    onState: ({ message }) => showStatus(message)
+  });
+  wake.setEnabled(true);
+  return wake;
+}
+
 export function mountChatPopup(apps, getApp) {
   const widget = document.createElement('aside');
   widget.className = 'lara-chat-popup';
@@ -225,14 +284,17 @@ export function mountChatPopup(apps, getApp) {
   widget.innerHTML = `<div class="lara-popup-panel" id="floating-lara-panel" hidden>
     <header><div>${icon('spark')} <strong>Ask LARA</strong></div><button type="button" aria-label="Minimize LARA">${icon('minus')}</button></header>
     <div class="lara-popup-chat"></div></div>
-    <button type="button" class="lara-chat-launcher" aria-expanded="false" aria-controls="floating-lara-panel">${icon('spark')} Ask LARA</button>`;
+    <button type="button" class="lara-chat-launcher" aria-expanded="false" aria-controls="floating-lara-panel">${icon('spark')} Ask LARA</button>
+    ${wakeStatusMarkup}`;
   document.body.append(widget);
   const panel = widget.querySelector('.lara-popup-panel');
   const launcher = widget.querySelector('.lara-chat-launcher');
+  const wake = mountWakeListener(widget, () => toggle(true));
   let cleanup;
   let lastContext;
   function toggle(open) {
     panel.hidden = !open;
+    wake?.setPaused(open);
     launcher.setAttribute('aria-expanded', String(open));
     if (open) {
       const context = getApp?.();
@@ -247,5 +309,10 @@ export function mountChatPopup(apps, getApp) {
   launcher.addEventListener('click', () => toggle(panel.hidden));
   panel.querySelector('header button').addEventListener('click', () => toggle(false));
   widget.addEventListener('keydown', event => { if (event.key === 'Escape' && !panel.hidden) toggle(false); });
-  return () => { cleanup?.(); widget.remove(); };
+  return () => {
+    if (wake?.dispose) wake.dispose();
+    else wake?.setEnabled(false);
+    cleanup?.();
+    widget.remove();
+  };
 }

@@ -23,8 +23,8 @@ test('source review, app-scoped retrieval and validated session progression', { 
     once(server, 'exit').then(([code]) => { throw new Error(`Backend exited with code ${code}.`); })
   ]);
 
-  async function api(path, body, expected = 200) {
-    const options = body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {};
+  async function api(path, body, expected = 200, headers = {}) {
+    const options = body ? { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) } : {};
     const response = await fetch(base + path, options);
     assert.equal(response.status, expected, path);
     return response.json();
@@ -36,32 +36,103 @@ test('source review, app-scoped retrieval and validated session progression', { 
   const overview = await api('/api/dashboard');
   assert.equal(overview.applications.length, 2);
   assert.ok(overview.workflows.every(workflow => workflow.verification.valid));
-  assert.deepEqual(await api('/api/analyze', { id: 'demo-shop' }), { routes: 4, workflows: 3 });
-  const customApp = await api('/api/applications', { name: 'Sample host', url: 'https://example.test/' }, 201);
+  async function analyze(id, markup) {
+    const revision = await api('/api/analyze', { id, source: markup });
+    await api('/api/analyze/apply', { app: id, revision: revision.revision });
+    return revision;
+  }
+  const demoAnalysis = await analyze('demo-shop');
+  assert.equal(demoAnalysis.routes, 4);
+  assert.equal(demoAnalysis.workflows, 3);
+  const invalid = await api('/api/applications', { name: ' ', url: 'file:///tmp/test' }, 400);
+  assert.deepEqual(Object.keys(invalid.fields), ['name', 'url']);
+  const customApp = await api('/api/applications', { name: 'Sample host', url: 'https://example.test/app/' }, 201);
+  const duplicate = await api('/api/applications', { name: ' sample HOST ', url: 'https://EXAMPLE.test/app#home' }, 409);
+  assert.deepEqual(Object.keys(duplicate.fields), ['name']);
+  const sameHost = await api('/api/applications', { name: 'Second sample host', url: 'https://example.test/app/' }, 201);
+  assert.notEqual(sameHost.id, customApp.id);
+  const registrations = (await api('/api/applications')).filter(app => app.url === 'https://example.test/app/');
+  assert.deepEqual(registrations.map(app => app.id).sort(), [sameHost.id, customApp.id].sort());
+  await api('/api/applications/delete', { id: sameHost.id });
+  const setup = async () => (await api(`/api/application?app=${customApp.id}`)).app.setup;
+  assert.deepEqual(await setup(), { status: 'needs-sdk', sdk_checked: null });
+  await api('/api/sdk/check', { app: customApp.id, page: 'https://example.test/application' }, 409, { Origin: 'https://example.test' });
+  await api('/api/sdk/check', { app: customApp.id, page: 'https://example.test/app/' }, 409, { Origin: 'https://different.test' });
+  assert.equal((await setup()).status, 'needs-sdk');
+  const { checked } = await api('/api/sdk/check', { app: customApp.id, page: 'https://example.test/app/screen' }, 200, { Origin: 'https://example.test' });
+  assert.deepEqual(await setup(), { status: 'needs-analysis', sdk_checked: checked });
+  const ordinary = await api('/api/analyze', { id: customApp.id,
+    source: '<html><title>Delivery</title><h2>Delivery times</h2><p>Orders usually arrive within three working days.</p><label for="lookup">Order number</label><input id="lookup"><button>Find order</button></html>' });
+  assert.equal(ordinary.workflows, 0);
+  const stagedQuestions = (await api(`/api/application?app=${customApp.id}`)).runs[0].generatedQuestions;
+  assert.ok(stagedQuestions.length >= 3);
+  assert.deepEqual((await api(`/api/chat?app=${customApp.id}`)).suggestions, []);
+  await api('/api/analyze/apply', { app: customApp.id, revision: ordinary.revision });
+  const ordinaryDetails = await api(`/api/application?app=${customApp.id}`);
+  assert.deepEqual(ordinaryDetails.knowledge.generatedQuestions, stagedQuestions);
+  assert.deepEqual((await api(`/api/chat?app=${customApp.id}`)).suggestions, stagedQuestions.map(item => item.question));
+  for (const item of stagedQuestions) {
+    const reply = await api('/api/chat', { app: customApp.id, question: item.question });
+    assert.equal(reply.messages.at(-1).content, item.answer);
+    assert.match(reply.messages.at(-1).source, /^Uploaded HTML/);
+  }
+  assert.equal(ordinaryDetails.routes[0].title, 'Delivery');
+  assert.deepEqual(ordinaryDetails.routes[0].controls.map(control => control.label), ['Order number', 'Find order']);
+  const fromText = await api('/api/chat', { app: customApp.id, question: 'What are delivery times?' });
+  assert.equal(fromText.messages.at(-1).content, 'Orders usually arrive within three working days.');
+  const fromControl = await api('/api/chat', { app: customApp.id, question: 'How do I find my order?' });
+  assert.match(fromControl.messages.at(-1).content, /^Select “Find order”/);
+  const unknown = await api('/api/chat', { app: customApp.id, question: 'Can I pay in cash?' });
+  assert.match(unknown.messages.at(-1).content, /couldn’t find an answer/);
   const definition = { id: 'send-message', title: 'Send message', aliases: [], seed: 'published',
     steps: [{ route: 'home', target: 'send', action: 'success', instruction: 'Send the message.' }] };
-  const source = (workflows, targets) => `<section data-route="home">${targets}</section>
+  const source = (workflows, targets) => `<section data-route="home"><h2>Tracking updates</h2><p>Tracking updates appear after dispatch.</p>${targets}</section>
     <script id="lara-workflows" type="application/json">${JSON.stringify(workflows)}</script>`;
   const sendButton = '<button data-lara="send">Send</button>';
-  await api('/api/analyze', { id: customApp.id, source: '<html></html>' }, 422);
-  await api('/api/analyze', { id: customApp.id, source: source([definition], sendButton.repeat(2)) });
+  const malformed = await api('/api/analyze', { id: customApp.id, source: source([definition], sendButton).replace('"steps":', '"steps":,') }, 422);
+  assert.match(malformed.error, /Invalid JSON.*trailing commas/);
+  const duplicateTarget = await api('/api/analyze', { id: customApp.id, source: source([definition], sendButton.repeat(2)) }, 422);
+  assert.match(duplicateTarget.error, /Duplicate target ID "send".*unique data-lara/);
+  assert.equal((await api(`/api/application?app=${customApp.id}`)).runs.length, 1);
+  await analyze(customApp.id, source([definition], '<button data-lara="wrong">Wrong</button>'));
   const customId = `${customApp.id}:send-message`;
   await api('/api/workflows/status', { id: customId, status: 'approved' }, 409);
-  await api('/api/analyze', { id: customApp.id, source: source([definition], sendButton) });
+  await analyze(customApp.id, source([definition], sendButton));
+  const annotatedAnswer = await api('/api/chat', { app: customApp.id, question: 'When are tracking updates?' });
+  assert.equal(annotatedAnswer.messages.at(-1).content, 'Tracking updates appear after dispatch.');
+  const revisedPrompts = (await api(`/api/chat?app=${customApp.id}`)).suggestions;
+  assert.ok(revisedPrompts.includes('What does the page say about Tracking updates?'));
+  assert.ok(!revisedPrompts.includes(stagedQuestions[0].question));
+  assert.equal((await setup()).status, 'needs-workflow');
   assert.deepEqual(await api(`/api/guides?app=${customApp.id}`), []);
   await api('/api/workflows/status', { id: customId, status: 'approved' });
   await api('/api/workflows/status', { id: customId, status: 'published' });
   assert.deepEqual(await api(`/api/guides?app=${customApp.id}`), ['Send message']);
-  await api('/api/analyze', { id: customApp.id, source: source([{ ...definition, id: 'other-message' }], sendButton) });
+  assert.deepEqual(await setup(), { status: 'live', sdk_checked: checked });
+  assert.deepEqual((await api('/api/applications')).find(item => item.id === customApp.id).setup, { status: 'live', sdk_checked: checked });
+  const staged = await api('/api/analyze', { id: customApp.id, source: source([{ ...definition, id: 'other-message' }],
+    '<button data-lara="send">Send later</button><button data-lara="extra">Extra</button>') + '<section data-route="help"><h1>Help</h1></section>' });
+  assert.deepEqual(staged.changes.map(item => [item.change, item.kind]), [['changed', 'target'], ['added', 'target'], ['added', 'route']]);
+  assert.deepEqual(await api(`/api/guides?app=${customApp.id}`), ['Send message']);
+  assert.equal((await api(`/api/application?app=${customApp.id}`)).runs[0].state, 'staged');
+  assert.equal((await setup()).status, 'live');
+  await api('/api/analyze/apply', { app: customApp.id, revision: staged.revision });
   assert.deepEqual(await api(`/api/guides?app=${customApp.id}`), []);
+  assert.equal((await setup()).status, 'needs-workflow');
   const customKnowledge = JSON.stringify({ description: 'Sample messaging tool.',
     answers: [{ question: 'Where can I check delivery?', answer: 'Open the Delivery screen.', aliases: ['check delivery'] }] });
   const annotatedSource = source([definition], sendButton) +
     `<script id="lara-knowledge" type="application/json">${customKnowledge}</script>`;
-  await api('/api/analyze', { id: customApp.id, source: annotatedSource });
+  const restored = await analyze(customApp.id, annotatedSource);
+  assert.ok(restored.changes.some(item => item.change === 'removed' && item.route === 'help'));
+  assert.ok(restored.changes.some(item => item.change === 'removed' && item.target === 'extra'));
   const customChat = await api('/api/chat', { app: customApp.id, question: 'Where can I check delivery?' });
   assert.equal(customChat.messages[1].content, 'Open the Delivery screen.');
-  assert.equal((await api(`/api/application?app=${customApp.id}`)).knowledge.description, 'Sample messaging tool.');
+  const customDetails = await api(`/api/application?app=${customApp.id}`);
+  assert.equal(customDetails.knowledge.description, 'Sample messaging tool.');
+  const versioned = customDetails.workflows.find(workflow => workflow.id === customId);
+  assert.deepEqual(versioned.versions.map(item => item.version), [3, 2, 1]);
+  assert.ok(versioned.versions.every(item => item.title === definition.title && item.step_count === 1));
   assert.deepEqual(await api('/api/guides?app=demo-desk'), ['Create a new customer']);
   const track = { app: 'demo-shop', query: 'Where is my order?' };
   const id = 'demo-shop:track-order';
@@ -108,4 +179,19 @@ test('source review, app-scoped retrieval and validated session progression', { 
   assert.deepEqual((await api('/api/chat?app=demo-desk')).threads, []);
   const deskChat = await api('/api/chat', { app: 'demo-desk', question: 'What products are available?' });
   assert.doesNotMatch(deskChat.messages[1].content, /Headphones|Mini Speaker/);
+
+  await api('/api/workflows/status', { id: customId, status: 'approved' });
+  await api('/api/workflows/status', { id: customId, status: 'published' });
+  const customSession = await api('/api/sessions', { app: customApp.id, query: 'Send message' }, 201);
+  const customEvent = { index: 0, action: 'pause' };
+  await api(`/api/sessions/${customSession.id}/events`, customEvent);
+  await api('/api/applications/delete', { id: 'demo-shop' }, 409);
+  assert.deepEqual(await api('/api/applications/delete', { id: customApp.id }), customApp);
+  await api('/api/applications/delete', { id: customApp.id }, 404);
+  await api(`/api/application?app=${customApp.id}`, undefined, 404);
+  await api(`/api/chat/thread?app=${customApp.id}&thread=${customChat.thread}`, undefined, 404);
+  await api(`/api/sessions/${customSession.id}/events`, customEvent, 404);
+  assert.deepEqual((await api('/api/applications')).map(app => app.id).sort(), ['demo-desk', 'demo-shop']);
+  assert.deepEqual(await api(`/api/chat/thread?app=demo-shop&thread=${firstChat.thread}`), followup.messages);
+  await api('/api/applications', { name: 'Sample host', url: 'https://example.test/app/' }, 201);
 });

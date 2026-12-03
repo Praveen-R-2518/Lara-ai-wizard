@@ -80,6 +80,51 @@ function loadError(message, retry, back = '') {
     <div class="actions">${button('Try again', 'clock', 'outline', retry)}</div></section>`;
 }
 
+function loadApplication(app) {
+  return api(`/api/application?app=${encodeURIComponent(app)}`);
+}
+
+function paintApplication(path, result) {
+  info = result;
+  applications = applications.map(app => app.id === result.app.id ? { ...app, ...result.app } : app);
+  paint(path, applicationWorkspace(result, path.tab));
+}
+
+async function copySdkSnippet(control) {
+  const panel = control.closest('.sdk-install');
+  const snippet = panel.querySelector('.sdk-snippet');
+  const status = panel.querySelector('[data-sdk-copy-status]');
+  try {
+    await navigator.clipboard.writeText(snippet.value);
+    status.textContent = 'SDK snippet copied.';
+  } catch {
+    snippet.focus();
+    snippet.select();
+    status.textContent = 'Snippet selected. Press Ctrl+C or Command+C to copy.';
+  }
+}
+
+async function refreshSdkCheck(control) {
+  const path = getRoute();
+  const status = control.closest('.sdk-install').querySelector('[data-sdk-status]');
+  control.disabled = true;
+  status.textContent = 'Checking widget connection…';
+  try {
+    const result = await loadApplication(path.app);
+    if (!control.isConnected) return;
+    paintApplication(path, result);
+    if (!result.app.setup?.sdk_checked) {
+      root.querySelector('[data-sdk-status]').textContent =
+        'No check-in yet. Open the registered website, look for Ask LARA, then refresh the connection check.';
+    }
+    root.querySelector('[data-check-sdk]').focus({ preventScroll: true });
+  } catch {
+    status.textContent = 'Could not check the connection. Try again.';
+  } finally {
+    control.disabled = false;
+  }
+}
+
 async function show() {
   const current = ++revision;
   const path = getRoute();
@@ -114,14 +159,12 @@ async function show() {
   }
   paint(path, '<p class="empty" role="status">Loading application…</p>');
   try {
-    const result = await api(`/api/application?app=${encodeURIComponent(path.app)}`);
+    const result = await loadApplication(path.app);
     if (current !== revision) return;
-    info = result;
-    applications = applications.map(app => app.id === result.app.id ? { ...app, ...result.app } : app);
-    paint(path, applicationWorkspace(result, path.tab));
+    paintApplication(path, result);
     if (focusSetupFor === result.app.id && path.tab === 'details') {
       focusSetupFor = undefined;
-      root.querySelector('.setup-next')?.focus();
+      root.querySelector('.sdk-install')?.focus();
     }
   } catch {
     if (current === revision) paint(path, loadError('Could not load application details', 'data-retry-details',
@@ -141,6 +184,9 @@ function openDialog(content, source) {
   dialog.showModal();
 }
 dialog.addEventListener('close', () => { if (returnFocus?.isConnected) returnFocus.focus(); });
+dialog.addEventListener('cancel', event => {
+  if (dialog.querySelector('#delete-application-form button[type="submit"]:disabled')) event.preventDefault();
+});
 
 async function loadAlerts() {
   const feed = dialog.querySelector('[data-alert-feed]');
@@ -157,16 +203,25 @@ async function loadAlerts() {
 
 const formError = '<p class="form-error" role="alert" hidden></p>';
 function register(source) {
-  openDialog(`<h2 id="dialog-title">Register application</h2><p>Add a host to the workspace. You can import its source after registration.</p>
+  openDialog(`<h2 id="dialog-title">Register application</h2><p>Register your website to get a LARA SDK snippet for it.</p>
     <form id="register-form" novalidate><label>Application name<input name="name" maxlength="80" required autofocus aria-describedby="register-name-error"></label>
       <p id="register-name-error" class="form-error" role="alert" hidden></p>
-      <label>Base URL<input name="url" type="url" placeholder="https://app.example.com" required aria-describedby="register-url-error"></label>
+      <label>Base URL<input name="url" type="url" placeholder="http://localhost:3000" required aria-describedby="register-url-error"></label>
       <p id="register-url-error" class="form-error" role="alert" hidden></p>
       ${formError}<div class="actions"><button class="btn primary">Register application</button>${button('Cancel', 'close', 'outline', 'data-close')}</div></form>`, source);
 }
 
+function confirmApplicationDeletion(app, source) {
+  openDialog(`<h2 id="dialog-title">Delete application?</h2>
+    <p>This permanently removes <strong>${esc(app.name)}</strong> and its source revisions, workflows, conversations, and guidance history from LARA. Your website files stay as they are.</p>
+    <form id="delete-application-form" data-app="${esc(app.id)}">
+      ${formError}<div class="actions"><button class="btn outline" type="button" data-close autofocus>Cancel</button>
+      <button class="btn danger" type="submit">Delete application</button></div>
+    </form>`, source.closest('.action-menu').querySelector('summary'));
+}
+
 function importSource(app, source) {
-  openDialog(`<h2 id="dialog-title">Import application source</h2><p>Choose a UTF-8 annotated HTML file up to 1 MB for ${esc(app.name)}. The import stages a revision for review.</p>
+  openDialog(`<h2 id="dialog-title">Import application source</h2><p>Choose a UTF-8 HTML file up to 1 MB for ${esc(app.name)}. The import stages a revision for review.</p>
     <form id="source-form" data-app="${esc(app.id)}"><label>HTML file<input name="source" type="file" accept=".html,.htm,text/html" required></label>
       ${formError}<div class="actions"><button class="btn primary">Stage revision</button>${button('Cancel', 'close', 'outline', 'data-close')}</div></form>`, source);
 }
@@ -270,12 +325,15 @@ document.addEventListener('click', async event => {
   }
   if ('retryApplications' in control.dataset) return loadApps();
   if ('retryDetails' in control.dataset) return show();
+  if ('copySdk' in control.dataset) return copySdkSnippet(control);
+  if ('checkSdk' in control.dataset) return refreshSdkCheck(control);
   if ('close' in control.dataset) return dialog.close();
   if ('register' in control.dataset) return register(control);
+  if ('deleteApp' in control.dataset && info) return confirmApplicationDeletion(info.app, control);
   if (control.dataset.import && info) return importSource(info.app, control);
   if (control.dataset.applySource && info) {
     openDialog(`<h2 id="dialog-title">Apply source revision?</h2>
-      <p>Applying changes updates the knowledge base. Changed workflows and workflows with changed controls return to review. Removed workflows are archived.</p>
+      <p>Applying changes updates the knowledge base. Changed workflows and workflows with changed controls return to review. If the file includes workflow definitions, removed workflows are archived.</p>
       ${formError}<div class="actions">${button('Confirm apply revision', 'check', 'primary',
         `data-confirm-source="${esc(control.dataset.applySource)}" data-app="${esc(info.app.id)}"`)}
       ${button('Cancel', 'close', 'outline', 'data-close')}</div>`, control);
@@ -304,12 +362,21 @@ document.addEventListener('click', async event => {
 dialog.addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.target;
-  const submit = form.querySelector('button:not([type])');
+  const submit = form.querySelector('button[type="submit"], button:not([type])');
+  const cancel = form.id === 'delete-application-form' ? form.querySelector('[data-close]') : null;
   submit.disabled = true;
+  if (cancel) cancel.disabled = true;
   for (const error of form.querySelectorAll('.form-error')) error.hidden = true;
   for (const input of form.querySelectorAll('[aria-invalid]')) input.removeAttribute('aria-invalid');
   try {
-    if (form.id === 'source-form') {
+    if (form.id === 'delete-application-form') {
+      const { id } = await api('/api/applications/delete', { id: form.dataset.app });
+      if (chatContext === id) chatContext = undefined;
+      dialog.close();
+      showToast('Application deleted.');
+      location.hash = '#applications';
+      await loadApps();
+    } else if (form.id === 'source-form') {
       const file = form.elements.source.files[0];
       if (!file?.size || file.size > 1024 * 1024 || !/\.html?$/i.test(file.name)) {
         throw new Error('Choose a non-empty .html or .htm file up to 1 MB.');
@@ -323,12 +390,15 @@ dialog.addEventListener('submit', async event => {
     } else {
       const { id } = await api('/api/applications', Object.fromEntries(new FormData(form)));
       dialog.close();
-      showToast('Application registered.');
+      showToast('Application registered. Your SDK snippet is ready.');
       focusSetupFor = id;
       location.hash = appUrl(id);
       await loadApps();
     }
-  } catch (error) { displayError(error); } finally { submit.disabled = false; }
+  } catch (error) { displayError(error); } finally {
+    submit.disabled = false;
+    if (cancel) cancel.disabled = false;
+  }
 });
 
 if (getRoute().view === 'overview') show();
