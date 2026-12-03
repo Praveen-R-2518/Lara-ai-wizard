@@ -37,7 +37,7 @@ jobs:
           cache: npm
           cache-dependency-path: demos/demo-shop/package-lock.json
       - run: npm ci
-      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npx playwright install --with-deps chromium
       - run: npm test
       - name: Upload browser failure traces
         if: failure()
