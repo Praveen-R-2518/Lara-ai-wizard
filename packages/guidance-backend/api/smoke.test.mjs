@@ -56,20 +56,48 @@ test('source review, app-scoped retrieval and validated session progression', { 
   assert.equal((await setup()).status, 'needs-sdk');
   const { checked } = await api('/api/sdk/check', { app: customApp.id, page: 'https://example.test/app/screen' }, 200, { Origin: 'https://example.test' });
   assert.deepEqual(await setup(), { status: 'needs-analysis', sdk_checked: checked });
+  const ordinary = await api('/api/analyze', { id: customApp.id,
+    source: '<html><title>Delivery</title><h2>Delivery times</h2><p>Orders usually arrive within three working days.</p><label for="lookup">Order number</label><input id="lookup"><button>Find order</button></html>' });
+  assert.equal(ordinary.workflows, 0);
+  const stagedQuestions = (await api(`/api/application?app=${customApp.id}`)).runs[0].generatedQuestions;
+  assert.ok(stagedQuestions.length >= 3);
+  assert.deepEqual((await api(`/api/chat?app=${customApp.id}`)).suggestions, []);
+  await api('/api/analyze/apply', { app: customApp.id, revision: ordinary.revision });
+  const ordinaryDetails = await api(`/api/application?app=${customApp.id}`);
+  assert.deepEqual(ordinaryDetails.knowledge.generatedQuestions, stagedQuestions);
+  assert.deepEqual((await api(`/api/chat?app=${customApp.id}`)).suggestions, stagedQuestions.map(item => item.question));
+  for (const item of stagedQuestions) {
+    const reply = await api('/api/chat', { app: customApp.id, question: item.question });
+    assert.equal(reply.messages.at(-1).content, item.answer);
+    assert.match(reply.messages.at(-1).source, /^Uploaded HTML/);
+  }
+  assert.equal(ordinaryDetails.routes[0].title, 'Delivery');
+  assert.deepEqual(ordinaryDetails.routes[0].controls.map(control => control.label), ['Order number', 'Find order']);
+  const fromText = await api('/api/chat', { app: customApp.id, question: 'What are delivery times?' });
+  assert.equal(fromText.messages.at(-1).content, 'Orders usually arrive within three working days.');
+  const fromControl = await api('/api/chat', { app: customApp.id, question: 'How do I find my order?' });
+  assert.match(fromControl.messages.at(-1).content, /^Select “Find order”/);
+  const unknown = await api('/api/chat', { app: customApp.id, question: 'Can I pay in cash?' });
+  assert.match(unknown.messages.at(-1).content, /couldn’t find an answer/);
   const definition = { id: 'send-message', title: 'Send message', aliases: [], seed: 'published',
     steps: [{ route: 'home', target: 'send', action: 'success', instruction: 'Send the message.' }] };
-  const source = (workflows, targets) => `<section data-route="home">${targets}</section>
+  const source = (workflows, targets) => `<section data-route="home"><h2>Tracking updates</h2><p>Tracking updates appear after dispatch.</p>${targets}</section>
     <script id="lara-workflows" type="application/json">${JSON.stringify(workflows)}</script>`;
   const sendButton = '<button data-lara="send">Send</button>';
   const malformed = await api('/api/analyze', { id: customApp.id, source: source([definition], sendButton).replace('"steps":', '"steps":,') }, 422);
   assert.match(malformed.error, /Invalid JSON.*trailing commas/);
   const duplicateTarget = await api('/api/analyze', { id: customApp.id, source: source([definition], sendButton.repeat(2)) }, 422);
   assert.match(duplicateTarget.error, /Duplicate target ID "send".*unique data-lara/);
-  assert.deepEqual((await api(`/api/application?app=${customApp.id}`)).runs, []);
+  assert.equal((await api(`/api/application?app=${customApp.id}`)).runs.length, 1);
   await analyze(customApp.id, source([definition], '<button data-lara="wrong">Wrong</button>'));
   const customId = `${customApp.id}:send-message`;
   await api('/api/workflows/status', { id: customId, status: 'approved' }, 409);
   await analyze(customApp.id, source([definition], sendButton));
+  const annotatedAnswer = await api('/api/chat', { app: customApp.id, question: 'When are tracking updates?' });
+  assert.equal(annotatedAnswer.messages.at(-1).content, 'Tracking updates appear after dispatch.');
+  const revisedPrompts = (await api(`/api/chat?app=${customApp.id}`)).suggestions;
+  assert.ok(revisedPrompts.includes('What does the page say about Tracking updates?'));
+  assert.ok(!revisedPrompts.includes(stagedQuestions[0].question));
   assert.equal((await setup()).status, 'needs-workflow');
   assert.deepEqual(await api(`/api/guides?app=${customApp.id}`), []);
   await api('/api/workflows/status', { id: customId, status: 'approved' });

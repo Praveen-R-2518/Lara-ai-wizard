@@ -7,6 +7,7 @@ import { diffSourceRoutes, extractApplication } from '../../code-analyzer/parser
 import { verifyWorkflow } from '../../code-analyzer/verifier/verify.mjs';
 import { matchWorkflow } from '../agent/nlu/match.mjs';
 import { answerQuestion } from '../agent/nlu/answer.mjs';
+import { sourceQuestions } from '../agent/nlu/source-questions.mjs';
 import { applyEvent } from '../agent/engine/session.mjs';
 import { openStore } from '../db/store.mjs';
 import { localVoiceEnabled, openLiveVoice, streamLiveVoice, transcribe } from './transcribe.mjs';
@@ -48,10 +49,11 @@ function analyze(app, markup, initial = false) {
   const previous = latestRevision(app.id);
   const changes = diffSourceRoutes(previous ? JSON.parse(previous.route_map) : [], source.routes);
   const workflows = source.workflows.map(definition => ({ ...definition, verification: verifyWorkflow(definition, source.routes) }));
+  const knowledge = source.hasKnowledge ? JSON.stringify(source.knowledge) : (latestRun(app.id)?.knowledge ?? JSON.stringify(source.knowledge));
   db.prepare("UPDATE analysis_runs SET state='superseded' WHERE app_id=? AND state='staged'").run(app.id);
   const revision = db.prepare(`INSERT INTO analysis_runs(app_id, source_hash, route_map, workflow_count, analyzed, knowledge, state, changes, staged_workflows)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(app.id, hash(markup), JSON.stringify(source.routes), workflows.length, now,
-    JSON.stringify(source.knowledge), initial ? 'applied' : 'staged', JSON.stringify(changes), JSON.stringify(workflows));
+    knowledge, initial ? 'applied' : 'staged', JSON.stringify(changes), JSON.stringify(source.hasWorkflows ? workflows : null));
   if (initial) applyWorkflows(app.id, workflows, true);
   log(app.id, initial ? 'Application connected' : 'Source revision staged',
     initial ? app.name : `Revision ${revision.lastInsertRowid}`, initial ? 'apps' : 'scan');
@@ -82,11 +84,11 @@ function applyRevision(appId, revisionId) {
   const previous = latestRun(appId);
   const changes = diffSourceRoutes(previous ? JSON.parse(previous.route_map) : [], JSON.parse(run.route_map));
   const workflows = JSON.parse(run.staged_workflows);
-  applyWorkflows(appId, workflows);
+  if (workflows) applyWorkflows(appId, workflows);
   const review = db.prepare("UPDATE workflows SET status='under-review', updated=? WHERE id=? AND status IN ('approved','published')");
   const affected = new Set(changes.filter(item => item.change !== 'added')
     .map(item => item.target ? `${item.route}/${item.target}` : item.route));
-  for (const workflow of workflows) {
+  for (const workflow of workflows ?? []) {
     if (workflow.steps.some(step => affected.has(step.route) || affected.has(`${step.route}/${step.target}`))) {
       review.run(time(), `${appId}:${workflow.id}`);
     }
@@ -182,6 +184,11 @@ function latestRun(appId) {
   return db.prepare("SELECT * FROM analysis_runs WHERE app_id=? AND state='applied' ORDER BY id DESC LIMIT 1").get(appId);
 }
 
+function sourceKnowledge(run, routes) {
+  const knowledge = run ? JSON.parse(run.knowledge) : {};
+  return { ...knowledge, generatedQuestions: sourceQuestions(routes, knowledge.answers) };
+}
+
 function latestRevision(appId) {
   return db.prepare('SELECT * FROM analysis_runs WHERE app_id=? ORDER BY id DESC LIMIT 1').get(appId);
 }
@@ -275,8 +282,12 @@ function appDetails(app) {
       json_extract(s.snapshot, '$.title'), 'check', s.ended
     FROM sessions s JOIN workflows w ON w.id=s.workflow_id WHERE w.app_id=? AND s.ended IS NOT NULL
   ) ORDER BY created DESC LIMIT 30`).all(app.id, app.id);
-  const runs = db.prepare('SELECT id, state, changes, source_hash, route_map, workflow_count, analyzed FROM analysis_runs WHERE app_id=? ORDER BY id DESC LIMIT 20')
-    .all(app.id).map(({ route_map, changes, ...run }) => ({ ...run, changes: JSON.parse(changes), route_count: JSON.parse(route_map).length }));
+  const runs = db.prepare('SELECT id, state, changes, source_hash, route_map, workflow_count, analyzed, knowledge FROM analysis_runs WHERE app_id=? ORDER BY id DESC LIMIT 20')
+    .all(app.id).map(({ route_map, changes, knowledge, ...run }) => {
+      const routes = JSON.parse(route_map);
+      return { ...run, changes: JSON.parse(changes), route_count: routes.length,
+        ...(run.state === 'staged' ? { generatedQuestions: sourceKnowledge({ knowledge }, routes).generatedQuestions } : {}) };
+    });
   const versions = new Map();
   for (const { workflow_id, ...version } of db.prepare(`SELECT v.workflow_id, v.version, v.title, v.recorded,
     json_array_length(v.definition, '$.steps') AS step_count
@@ -285,8 +296,9 @@ function appDetails(app) {
     versions.get(workflow_id).push(version);
   }
   const workflows = scopedWorkflows(app.id).map(workflow => ({ ...workflow, versions: versions.get(workflow.id) ?? [] }));
+  const routes = last ? JSON.parse(last.route_map) : [];
   return { app, workflows, sessions, activity, runs, applied: last?.analyzed ?? null,
-    routes: last ? JSON.parse(last.route_map) : [], knowledge: last ? JSON.parse(last.knowledge) : {} };
+    routes, knowledge: sourceKnowledge(last, routes) };
 }
 
 function threadMessages(app, thread) {
@@ -299,9 +311,12 @@ function threadMessages(app, thread) {
 
 function chatIndex(app) {
   const last = latestRun(app.id);
-  const knowledge = last ? JSON.parse(last.knowledge) : {};
-  const suggestions = [...(knowledge.answers ?? []).slice(0, 2).map(item => item.question),
-    ...scopedWorkflows(app.id, true).map(item => `How do I ${item.title.toLowerCase()}?`)];
+  const knowledge = sourceKnowledge(last, last ? JSON.parse(last.route_map) : []);
+  const documented = (knowledge.answers ?? []).map(item => item.question);
+  const guides = scopedWorkflows(app.id, true).map(item => `How do I ${item.title.toLowerCase()}?`);
+  const generated = knowledge.generatedQuestions.map(item => item.question);
+  const suggestions = [documented[0], guides[0], ...generated.slice(0, 2),
+    ...documented.slice(1), ...guides.slice(1), ...generated.slice(2)].filter(Boolean);
   return {
     suggestions: [...new Set(suggestions)].slice(0, 4),
     threads: db.prepare('SELECT id, title, updated FROM conversations WHERE app_id=? ORDER BY updated DESC, rowid DESC').all(app.id)
@@ -319,8 +334,9 @@ function chatReply(input) {
   const published = scopedWorkflows(app.id, true);
   const reference = db.prepare(`SELECT workflow_id FROM messages WHERE conversation_id=? AND role='assistant' ORDER BY id DESC LIMIT 1`).get(id);
   const last = latestRun(app.id);
+  const routes = last ? JSON.parse(last.route_map) : [];
   const answer = answerQuestion(question, { app, workflows: published,
-    knowledge: last ? JSON.parse(last.knowledge) : {}, routes: last ? JSON.parse(last.route_map) : [],
+    knowledge: sourceKnowledge(last, routes), routes,
     previousWorkflow: published.find(item => item.id === reference?.workflow_id) });
   const now = time();
   if (input.thread) db.prepare('UPDATE conversations SET updated=? WHERE id=?').run(now, id);

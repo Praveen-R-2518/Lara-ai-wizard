@@ -221,7 +221,7 @@ function confirmApplicationDeletion(app, source) {
 }
 
 function importSource(app, source) {
-  openDialog(`<h2 id="dialog-title">Import application source</h2><p>Choose a UTF-8 annotated HTML file up to 1 MB for ${esc(app.name)}. The import stages a revision for review.</p>
+  openDialog(`<h2 id="dialog-title">Import application source</h2><p>Choose a UTF-8 HTML file up to 1 MB for ${esc(app.name)}. The import stages a revision for review.</p>
     <form id="source-form" data-app="${esc(app.id)}"><label>HTML file<input name="source" type="file" accept=".html,.htm,text/html" required></label>
       ${formError}<div class="actions"><button class="btn primary">Stage revision</button>${button('Cancel', 'close', 'outline', 'data-close')}</div></form>`, source);
 }
@@ -333,7 +333,7 @@ document.addEventListener('click', async event => {
   if (control.dataset.import && info) return importSource(info.app, control);
   if (control.dataset.applySource && info) {
     openDialog(`<h2 id="dialog-title">Apply source revision?</h2>
-      <p>Applying changes updates the knowledge base. Changed workflows and workflows with changed controls return to review. Removed workflows are archived.</p>
+      <p>Applying changes updates the knowledge base. Changed workflows and workflows with changed controls return to review. If the file includes workflow definitions, removed workflows are archived.</p>
       ${formError}<div class="actions">${button('Confirm apply revision', 'check', 'primary',
         `data-confirm-source="${esc(control.dataset.applySource)}" data-app="${esc(info.app.id)}"`)}
       ${button('Cancel', 'close', 'outline', 'data-close')}</div>`, control);

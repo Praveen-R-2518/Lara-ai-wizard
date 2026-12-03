@@ -57,6 +57,7 @@ button:disabled { opacity:.58; cursor:not-allowed; }
 .source-install li + li { margin-top:5px; }
 .sdk-snippet { display:block; width:100%; resize:vertical; font-family:Consolas,monospace; line-height:1.55; background:var(--light); color:var(--ink); border:1px solid var(--line); border-radius:8px; padding:12px; margin:10px 0; }
 .source-diff { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr)); gap:8px; margin-bottom:12px; }
+.staged-source > .faq-list,.staged-source > .empty { margin:8px 0 14px; }
 .source-diff section { padding:8px 10px; border:1px solid var(--line); border-radius:8px; min-width:0; }
 .source-diff h3,.source-history h3 { font-size:13px; }
 .source-diff ul,.source-history ul { padding-left:17px; margin:7px 0; }

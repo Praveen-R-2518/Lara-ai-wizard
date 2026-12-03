@@ -34,15 +34,37 @@ function extractKnowledge(scripts) {
   };
 }
 
+function screenText(markup) {
+  const passages = [];
+  let heading = '';
+  for (const [, tag, raw, inner] of markup.matchAll(/<(h[1-6]|p|li)\b([^>]*)>([\s\S]*?)<\/\1\s*>/gi)) {
+    const attrs = attributes(raw);
+    if ('hidden' in attrs || attrs['aria-hidden'] === 'true') continue;
+    const text = inner.replace(/<[^>]*>/g, ' ').replace(/&nbsp;|&#160;/gi, ' ')
+      .replace(/&amp;/gi, '&').replace(/\s+/g, ' ').trim();
+    if (/^h/i.test(tag)) {
+      heading = text.slice(0, 120);
+    } else if (text.length >= 12) {
+      passages.push({ heading, text: text.slice(0, 400) });
+      if (passages.length === 40) break;
+    }
+  }
+  return passages;
+}
+
 function extractRoutes(markup, rejectDuplicateTargets) {
   const routes = new Map();
   const sections = [];
   let active;
+  let start;
   for (const match of markup.matchAll(tags)) {
     const [tag, closing, name, raw] = match;
     const type = name.toLowerCase();
     if (closing) {
-      if (type === 'section' && sections.pop()) active = undefined;
+      if (type === 'section' && sections.pop()) {
+        active.passages = screenText(markup.slice(start, match.index));
+        active = undefined;
+      }
       continue;
     }
     const attrs = attributes(raw);
@@ -53,6 +75,7 @@ function extractRoutes(markup, rejectDuplicateTargets) {
       if (routes.has(route)) throw new Error(`Duplicate route ID "${route}". Rename one data-route and update its workflow step references.`);
       if (active) throw new Error(`Route "${route}" is nested inside "${active.route}". Move it into a separate section.`);
       active = { route, title: route, targets: [], controls: [] };
+      start = match.index + tag.length;
       routes.set(route, active);
     }
     if (type === 'section') sections.push(Object.hasOwn(attrs, 'data-route'));
@@ -76,6 +99,31 @@ function extractRoutes(markup, rejectDuplicateTargets) {
   return [...routes.values()];
 }
 
+function inferPage(markup) {
+  const title = markup.match(/<title\b[^>]*>([^<]+)<\/title>/i)?.[1]?.trim()
+    || markup.match(/<h1\b[^>]*>([^<]+)<\/h1>/i)?.[1]?.trim() || 'Uploaded page';
+  const labels = new Map([...markup.matchAll(/<label\b([^>]*)>\s*([^<]+)/gi)]
+    .map(([, raw, text]) => [attributes(raw).for, text.trim()]));
+  const route = { route: 'uploaded-page', title: title.slice(0, 100), targets: [], controls: [], passages: screenText(markup) };
+  const used = new Set();
+  for (const match of markup.matchAll(tags)) {
+    const [tag, closing, name, raw] = match;
+    const type = name.toLowerCase();
+    if (closing || !['a', 'button', 'input', 'select', 'textarea'].includes(type)) continue;
+    const attrs = attributes(raw);
+    if (Object.hasOwn(attrs, 'hidden') || attrs.type?.toLowerCase() === 'hidden' || (type === 'a' && !attrs.href)) continue;
+    const text = markup.slice(match.index + tag.length).match(/^\s*([^<]*)/)?.[1].trim();
+    const label = attrs['aria-label'] || (attrs.id && labels.get(attrs.id)) || text || attrs.placeholder || attrs.name || type;
+    const base = (attrs.id || attrs.name || label).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^[^a-z]+|-+$/g, '').slice(0, 55) || type;
+    let id = base;
+    for (let count = 2; used.has(id); count++) id = `${base}-${count}`;
+    used.add(id);
+    route.targets.push(id);
+    route.controls.push({ id, label: label.slice(0, 100), type, destination: attrs.href ?? null });
+  }
+  return [route];
+}
+
 export function extractApplication(source, { rejectDuplicateTargets = false } = {}) {
   const scripts = [];
   const markup = source.replace(/<!--[\s\S]*?-->|<(script|style)\b((?:"[^"]*"|'[^']*'|[^"'<>])*)>([\s\S]*?)<\/\1\s*>/gi,
@@ -83,8 +131,9 @@ export function extractApplication(source, { rejectDuplicateTargets = false } = 
       if (tag?.toLowerCase() === 'script') scripts.push({ attrs: attributes(raw), content });
       return '';
     });
-  const workflows = readAnnotation(scripts, 'lara-workflows', true);
-  if (!Array.isArray(workflows) || !workflows.length || workflows.length > 50) {
+  const hasWorkflows = scripts.some(item => item.attrs.id === 'lara-workflows');
+  const workflows = hasWorkflows ? readAnnotation(scripts, 'lara-workflows', true) : [];
+  if (!Array.isArray(workflows) || (hasWorkflows && !workflows.length) || workflows.length > 50) {
     throw new Error('Annotate between 1 and 50 workflows.');
   }
   const ids = new Set();
@@ -111,7 +160,12 @@ export function extractApplication(source, { rejectDuplicateTargets = false } = 
       id, title: title.trim(), aliases, seed,
       steps: steps.map(({ route, target, action, instruction }) => ({ route, target, action, instruction }))
     })),
-    routes: extractRoutes(markup, rejectDuplicateTargets), knowledge: extractKnowledge(scripts)
+    hasWorkflows,
+    hasKnowledge: scripts.some(item => item.attrs.id === 'lara-knowledge'),
+    routes: hasWorkflows || /\sdata-route\s*=/i.test(markup)
+      ? extractRoutes(markup, rejectDuplicateTargets)
+      : inferPage(markup.replace(/<template\b[^>]*>[\s\S]*?<\/template\s*>/gi, '')),
+    knowledge: extractKnowledge(scripts)
   };
 }
 
@@ -119,7 +173,7 @@ export function diffSourceRoutes(previousRoutes, nextRoutes) {
   const index = routes => {
     const entries = new Map();
     for (const route of routes) {
-      entries.set(route.route, { kind: 'route', route: route.route, title: route.title ?? route.route });
+      entries.set(route.route, { kind: 'route', route: route.route, title: route.title ?? route.route, passages: route.passages ?? [] });
       for (const target of route.controls ?? route.targets.map(id => ({ id }))) {
         entries.set(`${route.route}/${target.id}`, {
           kind: 'target', route: route.route, target: target.id, label: target.label ?? target.id,

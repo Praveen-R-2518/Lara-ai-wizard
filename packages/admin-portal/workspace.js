@@ -62,7 +62,7 @@ function details({ app, routes, knowledge, workflows, applied, runs }) {
   const last = applied === undefined ? runs[0] : (applied ? { analyzed: applied } : undefined);
   const counts = [
     ['layers', routes.length, 'Analyzed screens'],
-    ['target', routes.reduce((sum, route) => sum + route.targets.length, 0), 'Annotated controls'],
+    ['target', routes.reduce((sum, route) => sum + route.targets.length, 0), 'Detected controls'],
     ['workflow', workflows.filter(item => item.status === 'published').length, 'Published workflows'],
     ['chat', (knowledge.answers ?? []).length, 'Documented answers']
   ];
@@ -100,7 +100,7 @@ function sourceActions(app) {
 }
 
 function sourceOverview(app, last) {
-  return `<section class="card inset"><h2>Source analysis</h2><p>${last ? 'Review the detected screens, controls and documented answers.' : 'Upload an annotated HTML file to extract screens, controls and workflow candidates.'}</p>
+  return `<section class="card inset"><h2>Source analysis</h2><p>${last ? 'Review the detected screens, controls and documented answers.' : 'Upload an HTML file to detect the page and its controls.'}</p>
       <dl><div><dt>Source</dt><dd>${app.built_in ? 'Bundled HTML' : 'HTML import'}</dd></div><div><dt>Last analyzed</dt><dd>${date(last?.analyzed)}</dd></div></dl>
       <div class="actions">${sourceActions(app)}
       ${last ? link('View knowledge', 'arrow', appUrl(app.id, 'knowledge'), 'flat') : ''}</div></section>`;
@@ -148,12 +148,14 @@ function sdkInstructions(app) {
 
 function source({ app, runs }) {
   const staged = runs.find(run => run.state === 'staged');
-  return `<section class="card inset"><h2>Source options</h2><p>Upload annotated HTML to stage a revision for review.</p>
-    <div class="actions source-actions">${button('Upload annotated HTML', 'scan', 'primary', `data-import="${esc(app.id)}"`)}
+  return `<section class="card inset"><h2>Source options</h2><p>Upload an HTML file to detect screens and controls and generate sample questions from the source. LARA annotations are optional.</p>
+    <div class="actions source-actions">${button('Upload HTML', 'scan', 'primary', `data-import="${esc(app.id)}"`)}
       ${app.built_in ? button('Analyze bundled HTML', 'book', 'outline', `data-analyze="${esc(app.id)}"`) : ''}
       ${link('SDK install instructions', 'apps', appUrl(app.id), 'flat')}</div></section>
     ${staged ? `<section class="card inset staged-source"><h2>Staged revision #${staged.id}</h2>
       <p>Review changes against the previous source revision before applying.</p><div class="source-diff">${changeList(staged.changes)}</div>
+      <h3>Questions from uploaded HTML</h3>
+      ${faqList(staged.generatedQuestions, 'No questions could be generated. Include page text or labeled controls in the uploaded HTML.')}
       ${button('Apply revision', 'check', 'primary', `data-apply-source="${staged.id}"`)}</section>` : ''}
     ${analysisRuns(runs)}`;
 }
@@ -166,6 +168,12 @@ function analysisRuns(runs) {
         <td>${date(run.analyzed)}</td><td><code title="${esc(run.source_hash)}">${esc(run.source_hash.slice(0, 12))}</code></td><td>${run.route_count}</td><td>${run.workflow_count}</td></tr>`)) : empty('No analysis runs yet.')}</section>`;
 }
 
+function faqList(items, emptyMessage) {
+  return items?.length ? `<div class="faq-list">${items.map(item =>
+    `<details><summary>${esc(item.question)}${icon('chevron')}</summary>
+      <p>${esc(item.answer)}</p>${item.source ? `<small>${esc(item.source)}</small>` : ''}</details>`).join('')}</div>` : empty(emptyMessage);
+}
+
 function knowledge({ routes, knowledge }) {
   return `<section class="card">${cardHeader('Screen map', 'Routes, annotated UI elements, and links extracted from the latest analysis.')}
     ${routes.length ? `<div class="route-list">${routes.map(route => {
@@ -174,9 +182,10 @@ function knowledge({ routes, knowledge }) {
         ${controls.length ? table(['Control', 'Stable ID', 'Element', 'Links to'], controls.map(control =>
           `<tr><td>${esc(control.label)}</td><td><code>${esc(control.id)}</code></td><td>${esc(control.type)}</td><td>${esc(control.destination ?? '—')}</td></tr>`)) : empty('No annotated controls on this screen.')}</details>`;
     }).join('')}</div>` : empty('Analyze source to build a screen map.')}</section>
+    <section class="card">${cardHeader('Questions from uploaded HTML', 'LARA generates these questions from the text and controls in the applied source revision.')}
+      ${faqList(knowledge.generatedQuestions, 'Upload and apply HTML with page text or labeled controls to see suggested questions.')}</section>
     <section class="card">${cardHeader('Documented answers', 'Questions LARA can answer from this application’s knowledge annotation.')}
-    ${knowledge.answers?.length ? `<div class="faq-list">${knowledge.answers.map(item =>
-      `<details><summary>${esc(item.question)}${icon('chevron')}</summary><p>${esc(item.answer)}</p></details>`).join('')}</div>` : empty('No answers have been documented for this application.')}</section>`;
+      ${faqList(knowledge.answers, 'No answers have been documented for this application.')}</section>`;
 }
 
 export function workflowTable(workflows) {
