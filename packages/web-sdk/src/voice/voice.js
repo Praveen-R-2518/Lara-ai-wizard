@@ -171,6 +171,7 @@ async function voiceRequest(path, audio) {
 
 async function transcribeLive(onStatus, onTranscript, stopSignal, wake) {
   const stream = await microphone();
+  const quietLimit = wake ? 12000 : 24000;
   let context;
   let path;
   let complete = false;
@@ -219,7 +220,7 @@ async function transcribeLive(onStatus, onTranscript, stopSignal, wake) {
         });
         speech ||= data.voiced;
         quiet = data.voiced ? 0 : quiet + data.frames;
-        if (speech && quiet >= 24000) stop();
+        if (speech && quiet >= quietLimit) stop();
       };
       stopSignal?.addEventListener('abort', stop, { once: true });
       onStatus('Listening live…', true);
