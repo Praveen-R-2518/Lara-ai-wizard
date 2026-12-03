@@ -209,9 +209,8 @@ function httpUrl(value) {
 }
 
 const basePath = url => url.pathname.replace(/\/+$/, '');
-const hostIdentity = url => url.origin + basePath(url);
 
-function registerApplication(input, requestHost) {
+function registerApplication(input) {
   const name = typeof input.name === 'string' ? input.name.trim() : '';
   const rawUrl = typeof input.url === 'string' ? input.url.trim() : '';
   const url = httpUrl(rawUrl);
@@ -219,10 +218,8 @@ function registerApplication(input, requestHost) {
   if (!name || name.length > 80) fields.name = 'Enter an application name between 1 and 80 characters.';
   if (!url || !/^https?:\/\//i.test(rawUrl)) fields.url = 'Enter a valid HTTP or HTTPS URL without credentials.';
   if (Object.keys(fields).length) throw new RequestError(400, 'Check the highlighted fields.', fields);
-  for (const existing of db.prepare('SELECT name, base_url FROM applications').all()) {
-    if (existing.name.trim().toLowerCase() === name.toLowerCase()) fields.name = 'An application with this name is already registered.';
-    const existingUrl = existing.base_url.startsWith('/') ? new URL(existing.base_url, `http://${requestHost}`) : httpUrl(existing.base_url);
-    if (existingUrl && hostIdentity(existingUrl) === hostIdentity(url)) fields.url = 'An application with this base URL is already registered.';
+  if (db.prepare('SELECT name FROM applications').all().some(existing => existing.name.trim().toLowerCase() === name.toLowerCase())) {
+    fields.name = 'An application with this name is already registered.';
   }
   if (Object.keys(fields).length) throw new RequestError(409, 'Check the highlighted fields.', fields);
   const id = randomUUID();
@@ -375,7 +372,7 @@ async function api(request, response, path) {
   const input = await readBody(request, path === '/api/analyze' ? 2 * 1024 * 1024 : undefined);
   if (path === '/api/chat') return send(response, 200, transaction(() => chatReply(input)));
   if (path === '/api/applications') {
-    return send(response, 201, transaction(() => registerApplication(input, request.headers.host)));
+    return send(response, 201, transaction(() => registerApplication(input)));
   }
   if (path === '/api/applications/delete') {
     return send(response, 200, transaction(() => deleteApplication(input.id)));

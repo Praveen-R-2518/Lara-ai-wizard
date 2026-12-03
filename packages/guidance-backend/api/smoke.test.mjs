@@ -48,7 +48,12 @@ test('source review, app-scoped retrieval and validated session progression', { 
   assert.deepEqual(Object.keys(invalid.fields), ['name', 'url']);
   const customApp = await api('/api/applications', { name: 'Sample host', url: 'https://example.test/app/' }, 201);
   const duplicate = await api('/api/applications', { name: ' sample HOST ', url: 'https://EXAMPLE.test/app#home' }, 409);
-  assert.deepEqual(Object.keys(duplicate.fields), ['name', 'url']);
+  assert.deepEqual(Object.keys(duplicate.fields), ['name']);
+  const sameHost = await api('/api/applications', { name: 'Second sample host', url: 'https://example.test/app/' }, 201);
+  assert.notEqual(sameHost.id, customApp.id);
+  const registrations = (await api('/api/applications')).filter(app => app.url === 'https://example.test/app/');
+  assert.deepEqual(registrations.map(app => app.id).sort(), [sameHost.id, customApp.id].sort());
+  await api('/api/applications/delete', { id: sameHost.id });
   const setup = async () => (await api(`/api/application?app=${customApp.id}`)).app.setup;
   assert.deepEqual(await setup(), { status: 'needs-sdk', sdk_checked: null });
   await api('/api/sdk/check', { app: customApp.id, page: 'https://example.test/application' }, 409, { Origin: 'https://example.test' });
