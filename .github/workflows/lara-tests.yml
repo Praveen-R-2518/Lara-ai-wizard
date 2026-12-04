@@ -1,0 +1,48 @@
+name: LARA tests
+
+on:
+  pull_request:
+    branches: [develop]
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Backend smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: node --test packages/guidance-backend/api/smoke.test.mjs
+
+  demo-walkthroughs:
+    name: Playwright demo walkthroughs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: demos/demo-shop
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: demos/demo-shop/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm test
+      - name: Upload browser failure traces
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: playwright-failure-traces
+          path: demos/demo-shop/test-results/**/trace.zip
+          if-no-files-found: ignore
